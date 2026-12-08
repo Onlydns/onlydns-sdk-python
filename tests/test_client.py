@@ -19,6 +19,16 @@ from onlydns import (
     DNSSECDsKey,
     DNSSECKeyAlgorithm,
     DNSSECKeyDigestType,
+    StatsStep,
+    StatsTrafficPoint,
+    StatsQtypeRow,
+    StatsRcodeRow,
+    StatsSubdomainRow,
+    StatsSubdomainPoint,
+    StatsNxdomainRow,
+    StatsCountryRow,
+    StatsCountryPoint,
+    StatsSpikeRow,
 )
 
 
@@ -347,6 +357,153 @@ class TestOnlyDNSClient(unittest.TestCase):
         )
         with self.assertRaises(AuthenticationError):
             self.client.list_domains()
+
+    @patch("urllib.request.urlopen")
+    def test_statistics_endpoints(self, mock_urlopen):
+        # 1. get_stats_traffic
+        mock_resp = MagicMock()
+        mock_resp.status = 200
+        mock_resp.read.return_value = json.dumps([
+            {
+                "time": "2026-12-03T14:00:00Z",
+                "queries": 61234,
+                "noerror": 57012,
+                "nxdomain": 3981,
+                "otherRcode": 241,
+                "responseBytes": 8712233,
+            }
+        ]).encode("utf-8")
+        mock_urlopen.return_value.__enter__.return_value = mock_resp
+
+        traffic = self.client.get_stats_traffic(
+            "EXAMPLE.COM.",
+            from_time="2026-12-03T00:00:00Z",
+            to_time="2026-12-03T23:59:59Z",
+            step=StatsStep.ONE_HOUR,
+            include_referrals=False,
+        )
+        self.assertEqual(len(traffic), 1)
+        self.assertEqual(traffic[0].queries, 61234)
+        self.assertEqual(traffic[0].other_rcode, 241)
+        self.assertEqual(traffic[0].response_bytes, 8712233)
+        req = mock_urlopen.call_args[0][0]
+        self.assertIn("/dns/example.com/stats/traffic?", req.full_url)
+        self.assertIn("step=1h", req.full_url)
+        self.assertIn("includeReferrals=false", req.full_url)
+
+        # 2. get_stats_qtypes
+        mock_resp.read.return_value = json.dumps([
+            {"qtype": 1, "queries": 40000},
+            {"qtype": 28, "queries": 20000},
+        ]).encode("utf-8")
+        qtypes = self.client.get_stats_qtypes("example.com", include_referrals=True)
+        self.assertEqual(len(qtypes), 2)
+        self.assertEqual(qtypes[0].qtype, 1)
+        self.assertEqual(qtypes[0].queries, 40000)
+        req = mock_urlopen.call_args[0][0]
+        self.assertIn("/dns/example.com/stats/qtypes?includeReferrals=true", req.full_url)
+
+        # 3. get_stats_rcodes
+        mock_resp.read.return_value = json.dumps([
+            {"rcode": 0, "queries": 57012},
+            {"rcode": 3, "queries": 3981},
+        ]).encode("utf-8")
+        rcodes = self.client.get_stats_rcodes("example.com")
+        self.assertEqual(len(rcodes), 2)
+        self.assertEqual(rcodes[0].rcode, 0)
+        self.assertEqual(rcodes[0].queries, 57012)
+        req = mock_urlopen.call_args[0][0]
+        self.assertEqual(req.full_url, "https://api.onlydns.com/v1/dns/example.com/stats/rcodes")
+
+        # 4. get_stats_subdomains
+        mock_resp.read.return_value = json.dumps([
+            {"subdomain": "www", "queries": 25000, "nxdomain": 0},
+            {"subdomain": "@", "queries": 15000, "nxdomain": 10},
+        ]).encode("utf-8")
+        subdomains = self.client.get_stats_subdomains("example.com", limit=10)
+        self.assertEqual(len(subdomains), 2)
+        self.assertEqual(subdomains[0].subdomain, "www")
+        req = mock_urlopen.call_args[0][0]
+        self.assertIn("/dns/example.com/stats/subdomains?limit=10", req.full_url)
+
+        # 5. get_stats_subdomain_series
+        mock_resp.read.return_value = json.dumps([
+            {"time": "2026-12-03T14:00:00Z", "subdomain": "www", "queries": 25000},
+            {"time": "2026-12-03T14:00:00Z", "subdomain": "@", "queries": 15000},
+        ]).encode("utf-8")
+        series = self.client.get_stats_subdomain_series(
+            "example.com",
+            subdomains=["www", "@", "shop"],
+            step="5m",
+        )
+        self.assertEqual(len(series), 2)
+        self.assertEqual(series[0].subdomain, "www")
+        req = mock_urlopen.call_args[0][0]
+        self.assertIn("/dns/example.com/stats/subdomains/series?", req.full_url)
+        self.assertIn("subdomains=www%2C%40%2Cshop", req.full_url)
+        self.assertIn("step=5m", req.full_url)
+
+        # 6. get_stats_nxdomain
+        mock_resp.read.return_value = json.dumps([
+            {"name": "rand123.example.com", "queries": 500},
+        ]).encode("utf-8")
+        nxdomain = self.client.get_stats_nxdomain("example.com", limit=5)
+        self.assertEqual(len(nxdomain), 1)
+        self.assertEqual(nxdomain[0].name, "rand123.example.com")
+        req = mock_urlopen.call_args[0][0]
+        self.assertIn("/dns/example.com/stats/nxdomain?limit=5", req.full_url)
+
+        # 7. get_stats_countries
+        mock_resp.read.return_value = json.dumps([
+            {"country": "US", "queries": 30000, "nxdomain": 1200},
+            {"country": "DE", "queries": 10000, "nxdomain": 300},
+        ]).encode("utf-8")
+        countries = self.client.get_stats_countries("example.com", limit=20)
+        self.assertEqual(len(countries), 2)
+        self.assertEqual(countries[0].country, "US")
+        req = mock_urlopen.call_args[0][0]
+        self.assertIn("/dns/example.com/stats/countries?limit=20", req.full_url)
+
+        # 8. get_stats_country_series
+        mock_resp.read.return_value = json.dumps([
+            {"time": "2026-12-03T14:00:00Z", "country": "US", "queries": 30000},
+            {"time": "2026-12-03T14:00:00Z", "country": "DE", "queries": 10000},
+        ]).encode("utf-8")
+        c_series = self.client.get_stats_country_series("example.com", top=3, step="15m")
+        self.assertEqual(len(c_series), 2)
+        self.assertEqual(c_series[0].country, "US")
+        req = mock_urlopen.call_args[0][0]
+        self.assertIn("/dns/example.com/stats/countries/series?", req.full_url)
+        self.assertIn("top=3", req.full_url)
+        self.assertIn("step=15m", req.full_url)
+
+        # 9. get_traffic_spikes
+        mock_resp.read.return_value = json.dumps([
+            {
+                "zone": "attacked-domain.com",
+                "recentQueries": 150000,
+                "baselineQueries": 5000,
+                "ratio": 30.0,
+            }
+        ]).encode("utf-8")
+        spikes = self.client.get_traffic_spikes()
+        self.assertEqual(len(spikes), 1)
+        self.assertEqual(spikes[0].zone, "attacked-domain.com")
+        self.assertEqual(spikes[0].recent_queries, 150000)
+        self.assertEqual(spikes[0].baseline_queries, 5000)
+        self.assertEqual(spikes[0].ratio, 30.0)
+        req = mock_urlopen.call_args[0][0]
+        self.assertEqual(req.full_url, "https://api.onlydns.com/v1/dns/spikeStats")
+
+    @patch("urllib.request.urlopen")
+    def test_get_traffic_spikes_empty(self, mock_urlopen):
+        mock_resp = MagicMock()
+        mock_resp.status = 200
+        mock_resp.read.return_value = json.dumps([]).encode("utf-8")
+        mock_urlopen.return_value.__enter__.return_value = mock_resp
+
+        spikes = self.client.get_traffic_spikes()
+        self.assertEqual(spikes, [])
 
 
 if __name__ == "__main__":

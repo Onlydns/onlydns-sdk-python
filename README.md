@@ -265,6 +265,45 @@ client.enable_dnssec("my-new-domain.com")
 client.disable_dnssec("my-new-domain.com")
 ```
 
+## DNS Statistics & Traffic Spikes
+
+```python
+from onlydns import OnlyDNSClient, StatsStep
+
+client = OnlyDNSClient()
+
+# 1. Fetch traffic time series by response code bucket
+traffic = client.get_stats_traffic(
+    "example.com",
+    from_time="2026-12-03T00:00:00Z",
+    to_time="2026-12-03T23:59:59Z",
+    step=StatsStep.ONE_HOUR,
+    include_referrals=False,
+)
+for point in traffic:
+    print(f"{point.time}: {point.queries} queries (NOERROR: {point.noerror}, NXDOMAIN: {point.nxdomain})")
+
+# 2. Query type and response code distributions
+qtypes = client.get_stats_qtypes("example.com")
+rcodes = client.get_stats_rcodes("example.com")
+
+# 3. Top queried subdomains and time series
+top_subs = client.get_stats_subdomains("example.com", limit=10)
+sub_series = client.get_stats_subdomain_series("example.com", subdomains=["www", "@"], step="5m")
+
+# 4. Investigate NXDOMAIN query floods
+nxdomains = client.get_stats_nxdomain("example.com", limit=20)
+
+# 5. Geographical metrics and country time series
+countries = client.get_stats_countries("example.com", limit=10)
+country_series = client.get_stats_country_series("example.com", top=5, step="1h")
+
+# 6. Monitor account-wide traffic spikes (>= 3x 7-day median baseline)
+spikes = client.get_traffic_spikes()
+for spike in spikes:
+    print(f"Spike alert in zone {spike.zone}: ratio {spike.ratio}x (recent: {spike.recent_queries}, baseline: {spike.baseline_queries})")
+```
+
 ## AI Agent Integration Example
 
 ```python

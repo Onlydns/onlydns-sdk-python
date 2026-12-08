@@ -750,3 +750,226 @@ class AccountOidcTestResponse:
             "userinfoEndpoint": self.userinfo_endpoint,
             "scopesSupported": self.scopes_supported,
         }
+
+
+# ---------------------------------------------------------------------------
+# DNS Statistics & Traffic Spikes API
+# ---------------------------------------------------------------------------
+
+class StatsStep(str, Enum):
+    """Bucket size for statistics time series."""
+    ONE_MINUTE = "1m"
+    FIVE_MINUTES = "5m"
+    FIFTEEN_MINUTES = "15m"
+    ONE_HOUR = "1h"
+    ONE_DAY = "1d"
+
+
+@dataclass
+class StatsTrafficPoint:
+    """Traffic time series data point."""
+    time: str = ""
+    queries: int = 0
+    noerror: int = 0
+    nxdomain: int = 0
+    other_rcode: int = 0
+    response_bytes: int = 0
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "StatsTrafficPoint":
+        return cls(
+            time=data.get("time", ""),
+            queries=int(data.get("queries", 0)),
+            noerror=int(data.get("noerror", 0)),
+            nxdomain=int(data.get("nxdomain", 0)),
+            other_rcode=int(data.get("otherRcode", data.get("other_rcode", 0))),
+            response_bytes=int(data.get("responseBytes", data.get("response_bytes", 0))),
+        )
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "time": self.time,
+            "queries": self.queries,
+            "noerror": self.noerror,
+            "nxdomain": self.nxdomain,
+            "otherRcode": self.other_rcode,
+            "responseBytes": self.response_bytes,
+        }
+
+
+@dataclass
+class StatsQtypeRow:
+    """Query distribution by DNS query type."""
+    qtype: int = 0
+    queries: int = 0
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "StatsQtypeRow":
+        return cls(
+            qtype=int(data.get("qtype", 0)),
+            queries=int(data.get("queries", 0)),
+        )
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "qtype": self.qtype,
+            "queries": self.queries,
+        }
+
+
+@dataclass
+class StatsRcodeRow:
+    """Query distribution by DNS response code."""
+    rcode: int = 0
+    queries: int = 0
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "StatsRcodeRow":
+        return cls(
+            rcode=int(data.get("rcode", 0)),
+            queries=int(data.get("queries", 0)),
+        )
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "rcode": self.rcode,
+            "queries": self.queries,
+        }
+
+
+@dataclass
+class StatsSubdomainRow:
+    """Top queried subdomains with NXDOMAIN counts."""
+    subdomain: str = ""
+    queries: int = 0
+    nxdomain: int = 0
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "StatsSubdomainRow":
+        return cls(
+            subdomain=data.get("subdomain", ""),
+            queries=int(data.get("queries", 0)),
+            nxdomain=int(data.get("nxdomain", 0)),
+        )
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "subdomain": self.subdomain,
+            "queries": self.queries,
+            "nxdomain": self.nxdomain,
+        }
+
+
+@dataclass
+class StatsSubdomainPoint:
+    """Subdomain traffic time series data point."""
+    time: str = ""
+    subdomain: str = ""
+    queries: int = 0
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "StatsSubdomainPoint":
+        return cls(
+            time=data.get("time", ""),
+            subdomain=data.get("subdomain", ""),
+            queries=int(data.get("queries", 0)),
+        )
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "time": self.time,
+            "subdomain": self.subdomain,
+            "queries": self.queries,
+        }
+
+
+@dataclass
+class StatsNxdomainRow:
+    """Top queried non-existent domain name."""
+    name: str = ""
+    queries: int = 0
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "StatsNxdomainRow":
+        return cls(
+            name=data.get("name", ""),
+            queries=int(data.get("queries", 0)),
+        )
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "name": self.name,
+            "queries": self.queries,
+        }
+
+
+@dataclass
+class StatsCountryRow:
+    """Queries from one country in the range."""
+    country: str = ""
+    queries: int = 0
+    nxdomain: int = 0
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "StatsCountryRow":
+        return cls(
+            country=data.get("country", ""),
+            queries=int(data.get("queries", 0)),
+            nxdomain=int(data.get("nxdomain", 0)),
+        )
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "country": self.country,
+            "queries": self.queries,
+            "nxdomain": self.nxdomain,
+        }
+
+
+@dataclass
+class StatsCountryPoint:
+    """Country traffic time series data point."""
+    time: str = ""
+    country: str = ""
+    queries: int = 0
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "StatsCountryPoint":
+        return cls(
+            time=data.get("time", ""),
+            country=data.get("country", ""),
+            queries=int(data.get("queries", 0)),
+        )
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "time": self.time,
+            "country": self.country,
+            "queries": self.queries,
+        }
+
+
+@dataclass
+class StatsSpikeRow:
+    """A zone with unusually high traffic."""
+    zone: str = ""
+    recent_queries: int = 0
+    baseline_queries: int = 0
+    ratio: float = 0.0
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "StatsSpikeRow":
+        return cls(
+            zone=data.get("zone", ""),
+            recent_queries=int(data.get("recentQueries", data.get("recent_queries", 0))),
+            baseline_queries=int(data.get("baselineQueries", data.get("baseline_queries", 0))),
+            ratio=float(data.get("ratio", 0.0)),
+        )
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "zone": self.zone,
+            "recentQueries": self.recent_queries,
+            "baselineQueries": self.baseline_queries,
+            "ratio": self.ratio,
+        }

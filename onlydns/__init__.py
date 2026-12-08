@@ -41,6 +41,16 @@ from .models import (
     AccountOidcNonCompliantUser,
     AccountOidcConfig,
     AccountOidcTestResponse,
+    StatsStep,
+    StatsTrafficPoint,
+    StatsQtypeRow,
+    StatsRcodeRow,
+    StatsSubdomainRow,
+    StatsSubdomainPoint,
+    StatsNxdomainRow,
+    StatsCountryRow,
+    StatsCountryPoint,
+    StatsSpikeRow,
 )
 
 __all__ = [
@@ -76,6 +86,16 @@ __all__ = [
     "AccountOidcNonCompliantUser",
     "AccountOidcConfig",
     "AccountOidcTestResponse",
+    "StatsStep",
+    "StatsTrafficPoint",
+    "StatsQtypeRow",
+    "StatsRcodeRow",
+    "StatsSubdomainRow",
+    "StatsSubdomainPoint",
+    "StatsNxdomainRow",
+    "StatsCountryRow",
+    "StatsCountryPoint",
+    "StatsSpikeRow",
 ]
 
-__version__ = "1.0.3"
+__version__ = "1.1.0"

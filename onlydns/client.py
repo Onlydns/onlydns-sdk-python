@@ -25,9 +25,24 @@ from .models import (
     DNSSECStatus,
     DomainTsigPermissions,
     RecordType,
+    StatsCountryPoint,
+    StatsCountryRow,
+    StatsNxdomainRow,
+    StatsQtypeRow,
+    StatsRcodeRow,
+    StatsSpikeRow,
+    StatsStep,
+    StatsSubdomainPoint,
+    StatsSubdomainRow,
+    StatsTrafficPoint,
     TsigAlgorithm,
     TsigKey,
 )
+
+
+def _normalize_domain(domain: str) -> str:
+    """Normalize a domain name by stripping whitespace, trailing dots, and lowercasing."""
+    return domain.strip().rstrip(".").lower()
 
 
 class OnlyDNSClient:
@@ -87,7 +102,7 @@ class OnlyDNSClient:
         headers = {
             "Authorization": f"Bearer {self.api_token}",
             "Accept": "application/json",
-            "User-Agent": "OnlyDNS-Python-SDK/1.0.3",
+            "User-Agent": "OnlyDNS-Python-SDK/1.1.0",
         }
 
         data_bytes = None
@@ -616,3 +631,301 @@ class OnlyDNSClient:
             body["clientSecret"] = client_secret
         res = self._request("POST", "/account/oidc/test", body=body if body else None)
         return AccountOidcTestResponse.from_dict(res if isinstance(res, dict) else {})
+
+    # --------------------------------------------------------------------------
+    # DNS Statistics & Traffic Spikes API
+    # --------------------------------------------------------------------------
+
+    def get_stats_traffic(
+        self,
+        domain_name: str,
+        from_time: Optional[str] = None,
+        to_time: Optional[str] = None,
+        step: Optional[Union[StatsStep, str]] = None,
+        include_referrals: Optional[bool] = None,
+    ) -> List[StatsTrafficPoint]:
+        """Retrieve traffic time series for a zone, split by response code bucket.
+
+        Args:
+            domain_name: Domain name (e.g. 'example.com').
+            from_time: Start of the range (inclusive), UTC date-time string.
+            to_time: End of the range (exclusive), UTC date-time string.
+            step: Bucket size (e.g. '1m', '5m', '15m', '1h', '1d').
+            include_referrals: Include queries answered with referrals to child zones.
+
+        Returns:
+            List of StatsTrafficPoint objects.
+        """
+        encoded_domain = urllib.parse.quote(_normalize_domain(domain_name), safe="")
+        params: Dict[str, Any] = {}
+        if from_time is not None:
+            params["from"] = from_time
+        if to_time is not None:
+            params["to"] = to_time
+        if step is not None:
+            params["step"] = step.value if isinstance(step, StatsStep) else str(step)
+        if include_referrals is not None:
+            params["includeReferrals"] = "true" if include_referrals else "false"
+
+        res = self._request("GET", f"/dns/{encoded_domain}/stats/traffic", params=params)
+        if not isinstance(res, list):
+            return []
+        return [StatsTrafficPoint.from_dict(item) for item in res]
+
+    def get_stats_qtypes(
+        self,
+        domain_name: str,
+        from_time: Optional[str] = None,
+        to_time: Optional[str] = None,
+        include_referrals: Optional[bool] = None,
+    ) -> List[StatsQtypeRow]:
+        """Retrieve query distribution by DNS query type (RR type) for a zone.
+
+        Args:
+            domain_name: Domain name.
+            from_time: Start of range, UTC.
+            to_time: End of range, UTC.
+            include_referrals: Include queries answered with referrals.
+
+        Returns:
+            List of StatsQtypeRow objects.
+        """
+        encoded_domain = urllib.parse.quote(_normalize_domain(domain_name), safe="")
+        params: Dict[str, Any] = {}
+        if from_time is not None:
+            params["from"] = from_time
+        if to_time is not None:
+            params["to"] = to_time
+        if include_referrals is not None:
+            params["includeReferrals"] = "true" if include_referrals else "false"
+
+        res = self._request("GET", f"/dns/{encoded_domain}/stats/qtypes", params=params)
+        if not isinstance(res, list):
+            return []
+        return [StatsQtypeRow.from_dict(item) for item in res]
+
+    def get_stats_rcodes(
+        self,
+        domain_name: str,
+        from_time: Optional[str] = None,
+        to_time: Optional[str] = None,
+        include_referrals: Optional[bool] = None,
+    ) -> List[StatsRcodeRow]:
+        """Retrieve query distribution by DNS response code (RCODE) for a zone.
+
+        Args:
+            domain_name: Domain name.
+            from_time: Start of range, UTC.
+            to_time: End of range, UTC.
+            include_referrals: Include queries answered with referrals.
+
+        Returns:
+            List of StatsRcodeRow objects.
+        """
+        encoded_domain = urllib.parse.quote(_normalize_domain(domain_name), safe="")
+        params: Dict[str, Any] = {}
+        if from_time is not None:
+            params["from"] = from_time
+        if to_time is not None:
+            params["to"] = to_time
+        if include_referrals is not None:
+            params["includeReferrals"] = "true" if include_referrals else "false"
+
+        res = self._request("GET", f"/dns/{encoded_domain}/stats/rcodes", params=params)
+        if not isinstance(res, list):
+            return []
+        return [StatsRcodeRow.from_dict(item) for item in res]
+
+    def get_stats_subdomains(
+        self,
+        domain_name: str,
+        from_time: Optional[str] = None,
+        to_time: Optional[str] = None,
+        limit: Optional[int] = None,
+        include_referrals: Optional[bool] = None,
+    ) -> List[StatsSubdomainRow]:
+        """Retrieve top queried subdomains with NXDOMAIN counts for a zone.
+
+        Args:
+            domain_name: Domain name.
+            from_time: Start of range, UTC.
+            to_time: End of range, UTC.
+            limit: Number of rows (default 20, max 1000).
+            include_referrals: Include queries answered with referrals.
+
+        Returns:
+            List of StatsSubdomainRow objects.
+        """
+        encoded_domain = urllib.parse.quote(_normalize_domain(domain_name), safe="")
+        params: Dict[str, Any] = {}
+        if from_time is not None:
+            params["from"] = from_time
+        if to_time is not None:
+            params["to"] = to_time
+        if limit is not None:
+            params["limit"] = limit
+        if include_referrals is not None:
+            params["includeReferrals"] = "true" if include_referrals else "false"
+
+        res = self._request("GET", f"/dns/{encoded_domain}/stats/subdomains", params=params)
+        if not isinstance(res, list):
+            return []
+        return [StatsSubdomainRow.from_dict(item) for item in res]
+
+    def get_stats_subdomain_series(
+        self,
+        domain_name: str,
+        subdomains: Union[str, List[str]],
+        from_time: Optional[str] = None,
+        to_time: Optional[str] = None,
+        step: Optional[Union[StatsStep, str]] = None,
+        include_referrals: Optional[bool] = None,
+    ) -> List[StatsSubdomainPoint]:
+        """Retrieve traffic time series for selected subdomains of a zone.
+
+        Args:
+            domain_name: Domain name.
+            subdomains: Subdomain label string or list of subdomains (e.g. ['www', '@']).
+            from_time: Start of range, UTC.
+            to_time: End of range, UTC.
+            step: Bucket size.
+            include_referrals: Include queries answered with referrals.
+
+        Returns:
+            List of StatsSubdomainPoint objects.
+        """
+        encoded_domain = urllib.parse.quote(_normalize_domain(domain_name), safe="")
+        sub_str = ",".join(subdomains) if isinstance(subdomains, (list, tuple)) else str(subdomains)
+        params: Dict[str, Any] = {"subdomains": sub_str}
+        if from_time is not None:
+            params["from"] = from_time
+        if to_time is not None:
+            params["to"] = to_time
+        if step is not None:
+            params["step"] = step.value if isinstance(step, StatsStep) else str(step)
+        if include_referrals is not None:
+            params["includeReferrals"] = "true" if include_referrals else "false"
+
+        res = self._request("GET", f"/dns/{encoded_domain}/stats/subdomains/series", params=params)
+        if not isinstance(res, list):
+            return []
+        return [StatsSubdomainPoint.from_dict(item) for item in res]
+
+    def get_stats_nxdomain(
+        self,
+        domain_name: str,
+        from_time: Optional[str] = None,
+        to_time: Optional[str] = None,
+        limit: Optional[int] = None,
+    ) -> List[StatsNxdomainRow]:
+        """Retrieve top queried non-existent domain names for a zone.
+
+        Args:
+            domain_name: Domain name.
+            from_time: Start of range, UTC.
+            to_time: End of range, UTC.
+            limit: Number of rows (default 20, max 1000).
+
+        Returns:
+            List of StatsNxdomainRow objects.
+        """
+        encoded_domain = urllib.parse.quote(_normalize_domain(domain_name), safe="")
+        params: Dict[str, Any] = {}
+        if from_time is not None:
+            params["from"] = from_time
+        if to_time is not None:
+            params["to"] = to_time
+        if limit is not None:
+            params["limit"] = limit
+
+        res = self._request("GET", f"/dns/{encoded_domain}/stats/nxdomain", params=params)
+        if not isinstance(res, list):
+            return []
+        return [StatsNxdomainRow.from_dict(item) for item in res]
+
+    def get_stats_countries(
+        self,
+        domain_name: str,
+        from_time: Optional[str] = None,
+        to_time: Optional[str] = None,
+        limit: Optional[int] = None,
+        include_referrals: Optional[bool] = None,
+    ) -> List[StatsCountryRow]:
+        """Retrieve query distribution by client/resolver country for a zone.
+
+        Args:
+            domain_name: Domain name.
+            from_time: Start of range, UTC.
+            to_time: End of range, UTC.
+            limit: Number of rows (default 20, max 1000).
+            include_referrals: Include queries answered with referrals.
+
+        Returns:
+            List of StatsCountryRow objects.
+        """
+        encoded_domain = urllib.parse.quote(_normalize_domain(domain_name), safe="")
+        params: Dict[str, Any] = {}
+        if from_time is not None:
+            params["from"] = from_time
+        if to_time is not None:
+            params["to"] = to_time
+        if limit is not None:
+            params["limit"] = limit
+        if include_referrals is not None:
+            params["includeReferrals"] = "true" if include_referrals else "false"
+
+        res = self._request("GET", f"/dns/{encoded_domain}/stats/countries", params=params)
+        if not isinstance(res, list):
+            return []
+        return [StatsCountryRow.from_dict(item) for item in res]
+
+    def get_stats_country_series(
+        self,
+        domain_name: str,
+        from_time: Optional[str] = None,
+        to_time: Optional[str] = None,
+        step: Optional[Union[StatsStep, str]] = None,
+        top: Optional[int] = None,
+        include_referrals: Optional[bool] = None,
+    ) -> List[StatsCountryPoint]:
+        """Retrieve traffic time series for top countries for a zone.
+
+        Args:
+            domain_name: Domain name.
+            from_time: Start of range, UTC.
+            to_time: End of range, UTC.
+            step: Bucket size.
+            top: Number of countries returned as their own series (1-10, default 5).
+            include_referrals: Include queries answered with referrals.
+
+        Returns:
+            List of StatsCountryPoint objects.
+        """
+        encoded_domain = urllib.parse.quote(_normalize_domain(domain_name), safe="")
+        params: Dict[str, Any] = {}
+        if from_time is not None:
+            params["from"] = from_time
+        if to_time is not None:
+            params["to"] = to_time
+        if step is not None:
+            params["step"] = step.value if isinstance(step, StatsStep) else str(step)
+        if top is not None:
+            params["top"] = top
+        if include_referrals is not None:
+            params["includeReferrals"] = "true" if include_referrals else "false"
+
+        res = self._request("GET", f"/dns/{encoded_domain}/stats/countries/series", params=params)
+        if not isinstance(res, list):
+            return []
+        return [StatsCountryPoint.from_dict(item) for item in res]
+
+    def get_traffic_spikes(self) -> List[StatsSpikeRow]:
+        """Retrieve zones exhibiting unusual traffic surges across all zones in the account.
+
+        Returns:
+            List of StatsSpikeRow objects.
+        """
+        res = self._request("GET", "/dns/spikeStats")
+        if not isinstance(res, list):
+            return []
+        return [StatsSpikeRow.from_dict(item) for item in res]
