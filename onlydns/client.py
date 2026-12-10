@@ -21,6 +21,7 @@ from .models import (
     AccountOidcConfig,
     AccountOidcTestResponse,
     BillingStatusResponse,
+    DNSHistoryPoint,
     DNSRecord,
     DNSSECStatus,
     DomainTsigPermissions,
@@ -102,7 +103,7 @@ class OnlyDNSClient:
         headers = {
             "Authorization": f"Bearer {self.api_token}",
             "Accept": "application/json",
-            "User-Agent": "OnlyDNS-Python-SDK/1.1.0",
+            "User-Agent": "OnlyDNS-Python-SDK/1.2.0",
         }
 
         data_bytes = None
@@ -212,6 +213,60 @@ class OnlyDNSClient:
         ]
         encoded_domain = urllib.parse.quote(domain_name, safe="")
         self._request("PUT", f"/dns/{encoded_domain}/records", body=payload)
+
+    # --------------------------------------------------------------------------
+    # Zone History
+    # --------------------------------------------------------------------------
+
+    def list_history(
+        self,
+        domain_name: str,
+        offset: Optional[int] = None,
+        limit: Optional[int] = None,
+    ) -> List[DNSHistoryPoint]:
+        """List the saved versions of a zone, newest first.
+
+        A version is saved each time the zone's SOA serial changes. How many
+        versions and how many days are available depends on the billing package.
+
+        Args:
+            domain_name: Domain name (e.g. 'example.com').
+            offset: Number of versions to skip.
+            limit: Maximum number of versions (default 200, maximum 1000).
+
+        Raises:
+            APIError: status 403 when the package includes no zone history.
+        """
+        encoded = urllib.parse.quote(_normalize_domain(domain_name), safe="")
+        res = self._request("GET", f"/dns/{encoded}/history", params={"offset": offset, "limit": limit})
+        if not isinstance(res, list):
+            return []
+        return [DNSHistoryPoint.from_dict(item) for item in res if isinstance(item, dict)]
+
+    def get_history_records(self, domain_name: str, history_id: str) -> List[DNSRecord]:
+        """Get the records of a saved zone version, in the same form as
+        get_records(), so the two can be compared with diff_records().
+        """
+        encoded = urllib.parse.quote(_normalize_domain(domain_name), safe="")
+        hid = urllib.parse.quote(history_id, safe="")
+        res = self._request("GET", f"/dns/{encoded}/history/{hid}/records")
+        if not isinstance(res, list):
+            return []
+        return [DNSRecord.from_dict(item) for item in res if isinstance(item, dict)]
+
+    def restore_history(self, domain_name: str, history_id: str) -> None:
+        """Replace the zone's current records with those of a saved version.
+
+        The restore is itself saved as a new version, so it can be undone. It is
+        never blocked by the daily change limit. Requires the records:write scope.
+
+        Raises:
+            APIError: status 403 (outside the package limits, suspended account
+                or missing scope) or 409 (the version has no records).
+        """
+        encoded = urllib.parse.quote(_normalize_domain(domain_name), safe="")
+        hid = urllib.parse.quote(history_id, safe="")
+        self._request("POST", f"/dns/{encoded}/history/{hid}/restore")
 
     # --------------------------------------------------------------------------
     # High-Level Atomic Record Helpers (Optimized for AI Agents and Developers)

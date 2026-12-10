@@ -29,6 +29,9 @@ from onlydns import (
     StatsCountryRow,
     StatsCountryPoint,
     StatsSpikeRow,
+    DNSHistoryPoint,
+    BillingPackageFeatures,
+    diff_records,
 )
 
 
@@ -504,6 +507,82 @@ class TestOnlyDNSClient(unittest.TestCase):
 
         spikes = self.client.get_traffic_spikes()
         self.assertEqual(spikes, [])
+
+
+    def _respond(self, mock_urlopen, payload, status=200):
+        mock_resp = MagicMock()
+        mock_resp.status = status
+        mock_resp.read.return_value = b"" if payload is None else json.dumps(payload).encode("utf-8")
+        mock_urlopen.return_value.__enter__.return_value = mock_resp
+
+    @patch("urllib.request.urlopen")
+    def test_list_history(self, mock_urlopen):
+        hid = "0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b"
+        self._respond(mock_urlopen, [{"historyId": hid, "serial": 2026121001, "createdAt": "2026-12-10T08:00:00.000Z"}])
+        points = self.client.list_history("Example.COM.", offset=10, limit=5)
+        self.assertEqual(points, [DNSHistoryPoint(history_id=hid, serial=2026121001, created_at="2026-12-10T08:00:00.000Z")])
+        req = mock_urlopen.call_args[0][0]
+        self.assertEqual(req.get_method(), "GET")
+        self.assertEqual(req.full_url, "https://api.onlydns.com/v1/dns/example.com/history?offset=10&limit=5")
+
+        self.client.list_history("example.com")
+        self.assertEqual(mock_urlopen.call_args[0][0].full_url, "https://api.onlydns.com/v1/dns/example.com/history")
+
+    @patch("urllib.request.urlopen")
+    def test_get_history_records(self, mock_urlopen):
+        self._respond(mock_urlopen, [{"name": "www.example.com.", "type": "A", "ttl": 300, "records": ["192.0.2.1"]}])
+        records = self.client.get_history_records("example.com", "a/b")
+        self.assertEqual(records[0].type, RecordType.A)
+        self.assertEqual(records[0].records, ["192.0.2.1"])
+        req = mock_urlopen.call_args[0][0]
+        self.assertEqual(req.full_url, "https://api.onlydns.com/v1/dns/example.com/history/a%2Fb/records")
+
+    @patch("urllib.request.urlopen")
+    def test_restore_history(self, mock_urlopen):
+        self._respond(mock_urlopen, None, status=204)
+        self.assertIsNone(self.client.restore_history("example.com.", "abc"))
+        req = mock_urlopen.call_args[0][0]
+        self.assertEqual(req.get_method(), "POST")
+        self.assertEqual(req.full_url, "https://api.onlydns.com/v1/dns/example.com/history/abc/restore")
+        self.assertIsNone(req.data)
+        self.assertNotIn("Content-type", req.headers)
+
+    @patch("urllib.request.urlopen")
+    def test_history_errors(self, mock_urlopen):
+        for code, exc in ((403, APIError), (404, NotFoundError), (409, APIError)):
+            mock_urlopen.side_effect = urllib.error.HTTPError(
+                url="https://api.onlydns.com/v1/dns/example.com/history/x/restore",
+                code=code, msg="Error", hdrs={}, fp=None,
+            )
+            with self.assertRaises(exc) as ctx:
+                self.client.restore_history("example.com", "x")
+            self.assertEqual(ctx.exception.status_code, code)
+
+    def test_billing_features_history_fields(self):
+        f = BillingPackageFeatures.from_dict({"zoneHistoryChanges": -1, "zoneHistoryRetentionDays": 30})
+        self.assertEqual((f.zone_history_changes, f.zone_history_retention_days), (-1, 30))
+        self.assertEqual(f.to_dict()["zoneHistoryRetentionDays"], 30)
+
+    def test_diff_records(self):
+        before = [
+            DNSRecord(name="example.com.", type=RecordType.MX, ttl=3600, records=["10 a.example.com.", "20 b.example.com."]),
+            DNSRecord(name="www.example.com.", type=RecordType.A, ttl=300, records=["192.0.2.1"]),
+            DNSRecord(name="old.example.com.", type=RecordType.A, ttl=300, records=["192.0.2.9"]),
+            {"name": "ttl.example.com.", "type": "TXT", "ttl": 300, "records": ['"x"']},
+        ]
+        after = [
+            DNSRecord(name="EXAMPLE.COM", type="mx", ttl=3600, records=["20 b.example.com.", "10 a.example.com."]),
+            DNSRecord(name="www.example.com.", type=RecordType.A, ttl=300, records=["192.0.2.2"]),
+            DNSRecord(name="new.example.com.", type=RecordType.AAAA, ttl=300, records=["2001:db8::1"]),
+            DNSRecord(name="ttl.example.com.", type=RecordType.TXT, ttl=600, records=['"x"']),
+        ]
+        diff = diff_records(before, after)
+        self.assertEqual([r.name for r in diff.added], ["new.example.com."])
+        self.assertEqual([r.name for r in diff.removed], ["old.example.com."])
+        self.assertEqual([c.after.name for c in diff.changed], ["ttl.example.com.", "www.example.com."])
+        self.assertEqual(diff.changed[1].before.records, ["192.0.2.1"])
+        self.assertTrue(diff_records([], []).is_empty())
+        self.assertEqual(diff.to_dict()["added"][0]["type"], "AAAA")
 
 
 if __name__ == "__main__":

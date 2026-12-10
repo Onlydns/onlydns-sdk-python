@@ -19,7 +19,7 @@ from onlydns.config import (
     save_config,
     set_api_key,
 )
-from onlydns.exceptions import AuthenticationError, NotFoundError
+from onlydns.exceptions import APIError, AuthenticationError, NotFoundError
 from onlydns.models import DNSRecord, DNSSECStatus, DomainTsigPermissions, RecordType, TsigAlgorithm, TsigKey
 
 
@@ -488,6 +488,100 @@ class TestCLI(unittest.TestCase):
         code = main(["-k", "token123", "account", "oidc", "delete"])
         self.assertEqual(code, 0)
         mock_client.delete_account_oidc.assert_called_once()
+
+
+    def _history_client(self, mock_client_cls):
+        from onlydns import DNSHistoryPoint
+        mock_client = MagicMock()
+        mock_client.list_history.return_value = [
+            DNSHistoryPoint(history_id="h2", serial=2026121002, created_at="2026-12-10T09:00:00.000Z"),
+            DNSHistoryPoint(history_id="h1", serial=2026121001, created_at="2026-12-10T08:00:00.000Z"),
+        ]
+        mock_client.get_records.return_value = [
+            DNSRecord(name="www.example.com.", type=RecordType.A, ttl=300, records=["192.0.2.2"]),
+        ]
+        mock_client.get_history_records.return_value = [
+            DNSRecord(name="www.example.com.", type=RecordType.A, ttl=300, records=["192.0.2.1"]),
+            DNSRecord(name="old.example.com.", type=RecordType.A, ttl=300, records=["192.0.2.9"]),
+        ]
+        mock_client_cls.return_value = mock_client
+        return mock_client
+
+    @patch("onlydns.cli.OnlyDNSClient")
+    def test_history_list_show_diff(self, mock_client_cls):
+        mock_client = self._history_client(mock_client_cls)
+        os.environ["ONLYDNS_API_TOKEN"] = "t"
+
+        with patch("sys.stdout", new=io.StringIO()) as out:
+            self.assertEqual(main(["history", "list", "example.com", "--limit", "5"]), 0)
+        self.assertIn("2026121002", out.getvalue())
+        self.assertIn("h1", out.getvalue())
+        mock_client.list_history.assert_called_with("example.com", offset=None, limit=5)
+
+        with patch("sys.stdout", new=io.StringIO()) as out:
+            self.assertEqual(main(["--json", "history", "list", "example.com"]), 0)
+        self.assertEqual(json.loads(out.getvalue())[0]["historyId"], "h2")
+
+        with patch("sys.stdout", new=io.StringIO()) as out:
+            self.assertEqual(main(["history", "show", "example.com", "h1"]), 0)
+        self.assertIn("old.example.com.", out.getvalue())
+
+        with patch("sys.stdout", new=io.StringIO()) as out:
+            self.assertEqual(main(["history", "diff", "example.com", "h1"]), 0)
+        text = out.getvalue()
+        self.assertIn("+ old.example.com. A 300 192.0.2.9", text)
+        self.assertIn("~ www.example.com. A 300 192.0.2.2", text)
+        self.assertIn("-> www.example.com. A 300 192.0.2.1", text)
+
+        with patch("sys.stdout", new=io.StringIO()) as out:
+            self.assertEqual(main(["history", "diff", "example.com", "h1", "--against", "h2", "--json"]), 0)
+        mock_client.get_history_records.assert_any_call("example.com", "h2")
+        self.assertIn("changed", json.loads(out.getvalue()))
+
+    @patch("onlydns.cli.OnlyDNSClient")
+    def test_history_restore_confirmation(self, mock_client_cls):
+        mock_client = self._history_client(mock_client_cls)
+        os.environ["ONLYDNS_API_TOKEN"] = "t"
+
+        # No terminal and no --yes: refuse.
+        with patch("sys.stdin.isatty", return_value=False), patch("sys.stderr", new=io.StringIO()) as err:
+            self.assertEqual(main(["history", "restore", "example.com", "h1"]), 1)
+        self.assertIn("--yes", err.getvalue())
+        mock_client.restore_history.assert_not_called()
+
+        # Terminal, answer no.
+        with patch("sys.stdin.isatty", return_value=True), patch("builtins.input", return_value="n") as ask, \
+                patch("sys.stdout", new=io.StringIO()):
+            self.assertEqual(main(["history", "restore", "example.com", "h1"]), 1)
+        self.assertIn("serial 2026121001", ask.call_args[0][0])
+        mock_client.restore_history.assert_not_called()
+
+        # Terminal, answer yes.
+        with patch("sys.stdin.isatty", return_value=True), patch("builtins.input", return_value="y"), \
+                patch("sys.stdout", new=io.StringIO()) as out:
+            self.assertEqual(main(["history", "restore", "example.com", "h1"]), 0)
+        mock_client.restore_history.assert_called_once_with("example.com", "h1")
+        self.assertIn("Restored", out.getvalue())
+
+        # --yes without a terminal.
+        mock_client.restore_history.reset_mock()
+        with patch("sys.stdin.isatty", return_value=False), patch("sys.stdout", new=io.StringIO()):
+            self.assertEqual(main(["history", "restore", "example.com", "h1", "--yes"]), 0)
+        mock_client.restore_history.assert_called_once_with("example.com", "h1")
+
+    @patch("onlydns.cli.OnlyDNSClient")
+    def test_history_error_messages(self, mock_client_cls):
+        mock_client = self._history_client(mock_client_cls)
+        os.environ["ONLYDNS_API_TOKEN"] = "t"
+        mock_client.restore_history.side_effect = APIError("Conflict", status_code=409)
+        with patch("sys.stderr", new=io.StringIO()) as err:
+            self.assertEqual(main(["history", "restore", "example.com", "h1", "--yes"]), 1)
+        self.assertIn("no records", err.getvalue())
+
+        mock_client.list_history.side_effect = APIError("Forbidden", status_code=403)
+        with patch("sys.stderr", new=io.StringIO()) as err:
+            self.assertEqual(main(["history", "list", "example.com"]), 1)
+        self.assertIn("not included in your package", err.getvalue())
 
 
 if __name__ == "__main__":

@@ -23,6 +23,10 @@ from .exceptions import (
 )
 from .models import (
     DNSRecord,
+    DNSHistoryPoint,
+    RecordDiff,
+    RecordSetChange,
+    diff_records,
     RecordType,
     TsigKey,
     TsigAlgorithm,
@@ -68,6 +72,10 @@ __all__ = [
     "APIError",
     "ValidationError",
     "DNSRecord",
+    "DNSHistoryPoint",
+    "RecordDiff",
+    "RecordSetChange",
+    "diff_records",
     "RecordType",
     "TsigKey",
     "TsigAlgorithm",
@@ -98,4 +106,4 @@ __all__ = [
     "StatsSpikeRow",
 ]
 
-__version__ = "1.1.0"
+__version__ = "1.2.0"
