@@ -1,12 +1,13 @@
 """Command-line interface for OnlyDNS API.
 
 Provides real-world testing capabilities and an intuitive interface for basic
-domain, DNS record, DNSSEC, and TSIG management.
+domain, DNS record, zone history, DNSSEC, and TSIG management.
 """
 
 import argparse
 import json
 import sys
+from datetime import datetime
 from typing import List, Optional, Tuple
 
 from .client import OnlyDNSClient
@@ -25,7 +26,7 @@ from .exceptions import (
     OnlyDNSError,
     ValidationError,
 )
-from .models import RecordType, TsigAlgorithm
+from .models import RecordDiff, RecordType, TsigAlgorithm, diff_records
 
 
 def _create_client(args: argparse.Namespace) -> OnlyDNSClient:
@@ -67,6 +68,111 @@ def _format_domain_tsig_permissions(domain: str, perms: dict) -> str:
         allow_dns_update = p.allow_dns_update if hasattr(p, "allow_dns_update") else (p.get("allowDnsUpdate", False) if isinstance(p, dict) else False)
         lines.append(f"  - {k:<28} AXFR={allow_axfr}, DynamicUpdate={allow_dns_update}{sub_str}")
     return "\n".join(lines)
+
+
+def _format_local_time(iso: str) -> str:
+    """Format an ISO 8601 UTC timestamp in the local time zone."""
+    try:
+        dt = datetime.fromisoformat(str(iso).replace("Z", "+00:00"))
+        return dt.astimezone().strftime("%Y-%m-%d %H:%M:%S %Z")
+    except ValueError:
+        return str(iso)
+
+
+def _format_history_table(points: list) -> str:
+    """Format a list of DNSHistoryPoint objects into a table."""
+    if not points:
+        return "No saved versions."
+    lines = [f"{'SAVED (LOCAL TIME)':<26} {'SERIAL':<12} {'HISTORY ID'}", "-" * 80]
+    for p in points:
+        lines.append(f"{_format_local_time(p.created_at):<26} {p.serial:<12} {p.history_id}")
+    return "\n".join(lines)
+
+
+def _record_values(rec) -> str:
+    return f"{rec.ttl} {', '.join(sorted(map(str, rec.records)))}"
+
+
+def _record_type(rec) -> str:
+    return rec.type.value if hasattr(rec.type, "value") else str(rec.type)
+
+
+RESTORE_EFFECT = (
+    "Restoring the version deletes the record sets added since, adds back the deleted ones "
+    "and gives the changed ones their old values."
+)
+
+
+def _format_changes_since(diff: RecordDiff, against: Optional[str] = None) -> str:
+    """Format the changes made since a version.
+
+    ``diff`` is diff_records(version, later), where later is the current records or, with
+    ``against``, another version. Compared with the current records, each group says what
+    restoring the version would do.
+    """
+    if diff.is_empty():
+        return "No differences between the two versions." if against else "No changes since this version: it matches the current records."
+    since = f"between this version and version {against}" if against else "since this version"
+    later = "other version" if against else "now"
+    width = max(len("this version"), len(later)) + 1
+    lines = []
+    if diff.added:
+        lines.append(f"Added {since}{'' if against else ' (restoring deletes them)'}:")
+        lines.extend(f"  + {r.name} {_record_type(r)} {_record_values(r)}" for r in diff.added)
+    if diff.removed:
+        lines.append(f"Deleted {since}{'' if against else ' (restoring adds them back)'}:")
+        lines.extend(f"  - {r.name} {_record_type(r)} {_record_values(r)}" for r in diff.removed)
+    if diff.changed:
+        lines.append(f"Changed {since}{'' if against else ' (restoring changes them back)'}:")
+        for c in diff.changed:
+            lines.append(f"  ~ {c.after.name} {_record_type(c.after)}")
+            lines.append(f"      {(later + ':').ljust(width)} {_record_values(c.after)}")
+            lines.append(f"      {'this version:'.ljust(width)} {_record_values(c.before)}")
+    lines.append(f"({len(diff.added)} added, {len(diff.removed)} deleted, {len(diff.changed)} changed {since})")
+    return "\n".join(lines)
+
+
+def _changes_since_json(history_id: str, diff: RecordDiff, against: Optional[str] = None) -> dict:
+    """JSON form of the changes since a version (same shape as the MCP diff_zone_history tool)."""
+    result = {
+        "from": history_id,
+        "to": against or "current records",
+        "added": [r.to_dict() for r in diff.added],
+        "deleted": [r.to_dict() for r in diff.removed],
+        "changed": [
+            {
+                "name": c.after.name,
+                "type": _record_type(c.after),
+                "from": {"ttl": c.before.ttl, "records": list(c.before.records)},
+                "to": {"ttl": c.after.ttl, "records": list(c.after.records)},
+            }
+            for c in diff.changed
+        ],
+    }
+    if not against:
+        result["restoring"] = RESTORE_EFFECT
+    return result
+
+
+def _history_error_message(e: OnlyDNSError) -> Optional[str]:
+    """Plain-language explanation of history-specific API errors."""
+    status = getattr(e, "status_code", None)
+    if status == 403:
+        return (
+            "Zone history refused: it is not included in your package, the version is older than your "
+            "package keeps, your token lacks the needed scope, or the account is suspended."
+        )
+    if status == 409:
+        return "This version has no records, so it cannot be restored."
+    return None
+
+
+def _find_history_point(client: OnlyDNSClient, domain: str, history_id: str):
+    """Look up a history point by id in the zone's history list (None if not listed)."""
+    for p in client.list_history(domain, limit=1000):
+        if p.history_id == history_id:
+            return p
+    return None
 
 
 # ------------------------------------------------------------------------------
@@ -341,6 +447,92 @@ def cmd_records(args: argparse.Namespace) -> int:
         return 0
 
     print(f"Error: Unknown records action '{action}'. Available actions: list, add, update, remove, find", file=sys.stderr)
+    return 2
+
+
+def cmd_history(args: argparse.Namespace) -> int:
+    """Handle zone history commands."""
+    action = getattr(args, "history_action", None)
+    if not action:
+        print("Error: Please specify a history action (list, show, diff, restore). Usage: onlydns history <action> <domain> [options]", file=sys.stderr)
+        return 2
+
+    domain = args.domain
+    as_json = getattr(args, "json", False)
+    client = _create_client(args)
+
+    try:
+        if action == "list":
+            points = client.list_history(domain, offset=args.offset, limit=args.limit)
+            if as_json:
+                print(json.dumps([p.to_dict() for p in points], indent=2))
+            else:
+                print(_format_history_table(points))
+            return 0
+
+        if action == "show":
+            records = client.get_history_records(domain, args.history_id)
+            if as_json:
+                print(json.dumps([r.to_dict() for r in records], indent=2))
+            else:
+                print(_format_records_table(records))
+            return 0
+
+        if action == "diff":
+            version = client.get_history_records(domain, args.history_id)
+            if args.against:
+                later = client.get_history_records(domain, args.against)
+            else:
+                later = client.get_records(domain)
+            diff = diff_records(version, later)
+            if as_json:
+                print(json.dumps(_changes_since_json(args.history_id, diff, args.against), indent=2))
+            else:
+                if args.against:
+                    print(f"Changes from version {args.history_id} to version {args.against} of '{domain}':")
+                else:
+                    print(f"Changes made to '{domain}' since version {args.history_id}:")
+                print(_format_changes_since(diff, args.against))
+            return 0
+
+        if action == "restore":
+            if not args.yes and not sys.stdin.isatty():
+                print("Error: Refusing to restore without confirmation. Run in a terminal or pass --yes.", file=sys.stderr)
+                return 1
+
+            if not args.yes:
+                point = _find_history_point(client, domain, args.history_id)
+                diff = diff_records(client.get_history_records(domain, args.history_id), client.get_records(domain))
+                print(f"Changes made to '{domain}' since this version, which restoring undoes:")
+                print(_format_changes_since(diff))
+                when = (
+                    f"serial {point.serial} saved at {_format_local_time(point.created_at)}"
+                    if point
+                    else f"version {args.history_id}"
+                )
+                answer = input(f"Restore {domain} to {when}? [y/N] ").strip().lower()
+                if answer not in ("y", "yes"):
+                    print("Restore cancelled.")
+                    return 1
+
+            client.restore_history(domain, args.history_id)
+            if as_json:
+                print(json.dumps({"status": "ok", "domain": domain, "restored": args.history_id}))
+            else:
+                print(f"Restored '{domain}' to version {args.history_id}.")
+                print("A new history version will appear once the change is published.")
+            return 0
+    except APIError as e:
+        message = _history_error_message(e)
+        if message is None:
+            raise
+        if as_json:
+            print(json.dumps({"error": "APIError", "status_code": e.status_code, "message": message, "details": e.details}))
+        else:
+            print(f"Error: {message}", file=sys.stderr)
+        return 1
+
+    print(f"Error: Unknown history action '{action}'. Available actions: list, show, diff, restore", file=sys.stderr)
     return 2
 
 
@@ -684,7 +876,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--version",
         action="version",
-        version="onlydns-sdk 1.1.0",
+        version="onlydns-sdk 1.2.0",
     )
 
     subparsers = parser.add_subparsers(dest="command", help="Available commands")
@@ -753,7 +945,30 @@ def build_parser() -> argparse.ArgumentParser:
     rec_find_p.add_argument("--type", "-t", default=None, help="Record type filter (e.g. 'A', 'CNAME', 'TXT')")
     rec_find_p.add_argument("--value", "-v", default=None, help="Record value filter (e.g. '192.0.2.1')")
 
-    # 4. DNSSEC Subcommand
+    # 4. History Subcommand
+    history_p = subparsers.add_parser("history", help="List, compare and restore saved versions of a zone")
+    history_sub = history_p.add_subparsers(dest="history_action", help="History actions")
+
+    hist_list_p = history_sub.add_parser("list", help="List saved versions of a zone, newest first")
+    hist_list_p.add_argument("domain", help="Domain name")
+    hist_list_p.add_argument("--limit", type=int, default=None, help="Maximum versions to show (default 200, max 1000)")
+    hist_list_p.add_argument("--offset", type=int, default=None, help="Number of versions to skip")
+
+    hist_show_p = history_sub.add_parser("show", help="Show the records of a saved version")
+    hist_show_p.add_argument("domain", help="Domain name")
+    hist_show_p.add_argument("history_id", help="History ID (from 'history list')")
+
+    hist_diff_p = history_sub.add_parser("diff", help="Show the changes made since a saved version and what restoring it would do")
+    hist_diff_p.add_argument("domain", help="Domain name")
+    hist_diff_p.add_argument("history_id", help="History ID (from 'history list')")
+    hist_diff_p.add_argument("--against", default=None, help="Show the changes from the version to this history ID instead of to the current records")
+
+    hist_restore_p = history_sub.add_parser("restore", help="Restore the zone to a saved version")
+    hist_restore_p.add_argument("domain", help="Domain name")
+    hist_restore_p.add_argument("history_id", help="History ID (from 'history list')")
+    hist_restore_p.add_argument("--yes", "-y", action="store_true", default=False, help="Do not ask for confirmation")
+
+    # 5. DNSSEC Subcommand
     dnssec_p = subparsers.add_parser("dnssec", help="Manage DNSSEC for a domain")
     dnssec_sub = dnssec_p.add_subparsers(dest="dnssec_action", help="DNSSEC actions")
 
@@ -766,7 +981,7 @@ def build_parser() -> argparse.ArgumentParser:
     dnssec_disable_p = dnssec_sub.add_parser("disable", help="Disable DNSSEC for domain")
     dnssec_disable_p.add_argument("domain", help="Domain name")
 
-    # 5. TSIG Subcommand
+    # 6. TSIG Subcommand
     tsig_p = subparsers.add_parser("tsig", help="Manage TSIG keys and domain permissions")
     tsig_sub = tsig_p.add_subparsers(dest="tsig_action", help="TSIG actions")
 
@@ -792,7 +1007,7 @@ def build_parser() -> argparse.ArgumentParser:
     tsig_clear_p = tsig_sub.add_parser("clear", help="Clear all TSIG keys for a domain")
     tsig_clear_p.add_argument("domain", help="Domain name")
 
-    # 6. Account Subcommand
+    # 7. Account Subcommand
     account_p = subparsers.add_parser("account", help="Manage account details and custom OIDC SSO")
     account_sub = account_p.add_subparsers(dest="account_action", help="Account actions")
 
@@ -865,6 +1080,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             return cmd_domains(args)
         elif args.command == "records":
             return cmd_records(args)
+        elif args.command == "history":
+            return cmd_history(args)
         elif args.command == "dnssec":
             return cmd_dnssec(args)
         elif args.command == "tsig":

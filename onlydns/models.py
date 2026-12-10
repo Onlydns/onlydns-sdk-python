@@ -169,6 +169,100 @@ class DNSRecord:
 
 
 @dataclass
+class DNSHistoryPoint:
+    """A saved version of a zone, taken each time the zone's SOA serial changes."""
+    history_id: str = ""
+    serial: int = 0
+    created_at: str = ""
+    """When the version was saved (ISO 8601, UTC)."""
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "DNSHistoryPoint":
+        return cls(
+            history_id=str(data.get("historyId", data.get("history_id", ""))),
+            serial=int(data.get("serial", 0)),
+            created_at=str(data.get("createdAt", data.get("created_at", ""))),
+        )
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "historyId": self.history_id,
+            "serial": self.serial,
+            "createdAt": self.created_at,
+        }
+
+
+@dataclass
+class RecordSetChange:
+    """A record set present in both lists whose TTL or values differ."""
+    before: DNSRecord
+    after: DNSRecord
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {"before": self.before.to_dict(), "after": self.after.to_dict()}
+
+
+@dataclass
+class RecordDiff:
+    """Result of diff_records(before, after)."""
+    added: List[DNSRecord] = field(default_factory=list)
+    """Record sets only in ``after``."""
+    removed: List[DNSRecord] = field(default_factory=list)
+    """Record sets only in ``before``."""
+    changed: List[RecordSetChange] = field(default_factory=list)
+    """Record sets in both whose TTL or values differ."""
+
+    def is_empty(self) -> bool:
+        return not (self.added or self.removed or self.changed)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "added": [r.to_dict() for r in self.added],
+            "removed": [r.to_dict() for r in self.removed],
+            "changed": [c.to_dict() for c in self.changed],
+        }
+
+
+def _record_set_key(record: DNSRecord) -> str:
+    rtype = record.type.value if isinstance(record.type, RecordType) else str(record.type)
+    return f"{str(record.name).strip().lower().rstrip('.')}. {rtype.strip().upper()}"
+
+
+def _same_record_set(a: DNSRecord, b: DNSRecord) -> bool:
+    return int(a.ttl) == int(b.ttl) and sorted(map(str, a.records)) == sorted(map(str, b.records))
+
+
+def diff_records(
+    before: List[Union[DNSRecord, Dict[str, Any]]],
+    after: List[Union[DNSRecord, Dict[str, Any]]],
+) -> RecordDiff:
+    """Compare two lists of record sets, for example the current records and a
+    history version, to show what a restore would change.
+
+    Record sets are matched by name (case and trailing dot ignored) and type.
+    A set is changed when its TTL or its values differ (value order ignored).
+    Results are sorted by name and type.
+    """
+    def index(items: List[Union[DNSRecord, Dict[str, Any]]]) -> Dict[str, DNSRecord]:
+        sets: Dict[str, DNSRecord] = {}
+        for item in items or []:
+            record = item if isinstance(item, DNSRecord) else DNSRecord.from_dict(item)
+            sets[_record_set_key(record)] = record
+        return sets
+
+    a = index(before)
+    b = index(after)
+    diff = RecordDiff()
+    for key in sorted(b):
+        if key not in a:
+            diff.added.append(b[key])
+        elif not _same_record_set(a[key], b[key]):
+            diff.changed.append(RecordSetChange(before=a[key], after=b[key]))
+    diff.removed = [a[key] for key in sorted(a) if key not in b]
+    return diff
+
+
+@dataclass
 class TsigKey:
     """Represents a TSIG Key."""
     name: str
@@ -295,6 +389,10 @@ class BillingPackageFeatures:
     tsig: bool = False
     proxy: bool = False
     custom_sso: bool = False
+    zone_history_changes: int = 0
+    """Zone versions kept per zone (-1 = unlimited, 0 = none)."""
+    zone_history_retention_days: int = 0
+    """Days zone versions are kept (-1 = unlimited, 0 = none)."""
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "BillingPackageFeatures":
@@ -306,6 +404,10 @@ class BillingPackageFeatures:
             tsig=bool(data.get("tsig", False)),
             proxy=bool(data.get("proxy", False)),
             custom_sso=bool(data.get("customSSO", data.get("custom_sso", False))),
+            zone_history_changes=int(data.get("zoneHistoryChanges", data.get("zone_history_changes", 0))),
+            zone_history_retention_days=int(
+                data.get("zoneHistoryRetentionDays", data.get("zone_history_retention_days", 0))
+            ),
         )
 
     def to_dict(self) -> Dict[str, Any]:
@@ -317,6 +419,8 @@ class BillingPackageFeatures:
             "tsig": self.tsig,
             "proxy": self.proxy,
             "customSSO": self.custom_sso,
+            "zoneHistoryChanges": self.zone_history_changes,
+            "zoneHistoryRetentionDays": self.zone_history_retention_days,
         }
 
 

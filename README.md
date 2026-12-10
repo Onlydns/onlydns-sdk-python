@@ -117,7 +117,31 @@ onlydns records find example.com --value 192.0.2.1
 onlydns records find example.com --name api --type A --value 192.0.2.1
 ```
 
-### 4. DNSSEC Management
+### 4. Zone History
+
+A version of a zone is saved each time its SOA serial changes.
+
+```bash
+# List saved versions, newest first
+onlydns history list example.com --limit 20
+
+# Show the records of one version
+onlydns history show example.com 0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b
+
+# What changed since that version, and what restoring it would do:
+# added since (restoring deletes them), deleted since (restoring adds them back),
+# changed since (restoring changes them back)
+onlydns history diff example.com 0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b
+# ...or the changes from one version to another
+onlydns history diff example.com 0193a1b2-... --against 0193a1b3-...
+
+# Restore it: prints the changes it undoes and asks for confirmation.
+# Without a terminal (scripts, CI) it refuses unless --yes is given.
+onlydns history restore example.com 0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b
+onlydns history restore example.com 0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b --yes
+```
+
+### 5. DNSSEC Management
 
 ```bash
 # Get DNSSEC status and DS keys
@@ -130,7 +154,7 @@ onlydns dnssec enable example.com
 onlydns dnssec disable example.com
 ```
 
-### 5. TSIG Key Management
+### 6. TSIG Key Management
 
 ```bash
 # List TSIG keys
@@ -303,6 +327,48 @@ spikes = client.get_traffic_spikes()
 for spike in spikes:
     print(f"Spike alert in zone {spike.zone}: ratio {spike.ratio}x (recent: {spike.recent_queries}, baseline: {spike.baseline_queries})")
 ```
+
+## Zone History
+
+```python
+from onlydns import OnlyDNSClient, diff_records
+
+client = OnlyDNSClient()
+
+# 1. Versions, newest first (offset/limit; default limit 200, maximum 1000)
+versions = client.list_history("example.com", limit=20)
+# [DNSHistoryPoint(history_id='0193a1b2-...', serial=2026121001, created_at='2026-12-10T08:00:00.000Z'), ...]
+
+# 2. Records of one version, in the same form as get_records()
+old = client.get_history_records("example.com", versions[1].history_id)
+
+# 3. What changed since that version (restoring it undoes these changes)
+diff = diff_records(old, client.get_records("example.com"))
+# diff.added: added since (a restore deletes them)
+# diff.removed: deleted since (a restore adds them back)
+# diff.changed: RecordSetChange with .before (in the version) and .after (now)
+
+# 4. Restore it (needs the records:write scope). The restore is saved as a
+#    new version, so it can be undone the same way.
+client.restore_history("example.com", versions[1].history_id)
+```
+
+`diff_records(before, after)` matches record sets by name (case and trailing
+dot ignored) and type; a set is changed when its TTL or its values differ
+(value order ignored).
+
+How many versions and how many days are kept depends on the billing package
+(`features.zone_history_changes` and `features.zone_history_retention_days`
+from `get_account()`; `-1` means unlimited). A restore is never blocked by
+the daily change limit, so a broken zone can always be put back.
+
+Errors (`status_code` on the exception):
+
+| Status | Exception | Meaning |
+|---|---|---|
+| 403 | `APIError` | Zone history is not in the package, the version is outside the package limits, the token lacks the scope, or the account is suspended |
+| 404 | `NotFoundError` | Domain or version not found |
+| 409 | `APIError` | The version has no records, so it cannot be restored |
 
 ## AI Agent Integration Example
 
