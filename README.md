@@ -128,12 +128,14 @@ onlydns history list example.com --limit 20
 # Show the records of one version
 onlydns history show example.com 0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b
 
-# What restoring it would change (+ added, - removed, ~ changed)
+# What changed since that version, and what restoring it would do:
+# added since (restoring deletes them), deleted since (restoring adds them back),
+# changed since (restoring changes them back)
 onlydns history diff example.com 0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b
-# ...or compare two versions
+# ...or the changes from one version to another
 onlydns history diff example.com 0193a1b2-... --against 0193a1b3-...
 
-# Restore it: prints the changes and asks for confirmation.
+# Restore it: prints the changes it undoes and asks for confirmation.
 # Without a terminal (scripts, CI) it refuses unless --yes is given.
 onlydns history restore example.com 0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b
 onlydns history restore example.com 0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b --yes
@@ -340,9 +342,11 @@ versions = client.list_history("example.com", limit=20)
 # 2. Records of one version, in the same form as get_records()
 old = client.get_history_records("example.com", versions[1].history_id)
 
-# 3. What a restore would change
-diff = diff_records(client.get_records("example.com"), old)
-# diff.added, diff.removed (DNSRecord lists), diff.changed (RecordSetChange with .before and .after)
+# 3. What changed since that version (restoring it undoes these changes)
+diff = diff_records(old, client.get_records("example.com"))
+# diff.added: added since (a restore deletes them)
+# diff.removed: deleted since (a restore adds them back)
+# diff.changed: RecordSetChange with .before (in the version) and .after (now)
 
 # 4. Restore it (needs the records:write scope). The restore is saved as a
 #    new version, so it can be undone the same way.

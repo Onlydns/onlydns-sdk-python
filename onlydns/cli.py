@@ -89,25 +89,69 @@ def _format_history_table(points: list) -> str:
     return "\n".join(lines)
 
 
-def _record_line(rec) -> str:
-    rtype = rec.type.value if hasattr(rec.type, "value") else str(rec.type)
-    return f"{rec.name} {rtype} {rec.ttl} {', '.join(sorted(map(str, rec.records)))}"
+def _record_values(rec) -> str:
+    return f"{rec.ttl} {', '.join(sorted(map(str, rec.records)))}"
 
 
-def _format_diff(diff: RecordDiff) -> str:
-    """Format a RecordDiff as +/-/~ lines, one per record set."""
+def _record_type(rec) -> str:
+    return rec.type.value if hasattr(rec.type, "value") else str(rec.type)
+
+
+RESTORE_EFFECT = (
+    "Restoring the version deletes the record sets added since, adds back the deleted ones "
+    "and gives the changed ones their old values."
+)
+
+
+def _format_changes_since(diff: RecordDiff, against: Optional[str] = None) -> str:
+    """Format the changes made since a version.
+
+    ``diff`` is diff_records(version, later), where later is the current records or, with
+    ``against``, another version. Compared with the current records, each group says what
+    restoring the version would do.
+    """
     if diff.is_empty():
-        return "No differences."
+        return "No differences between the two versions." if against else "No changes since this version: it matches the current records."
+    since = f"between this version and version {against}" if against else "since this version"
+    later = "other version" if against else "now"
+    width = max(len("this version"), len(later)) + 1
     lines = []
-    for rec in diff.added:
-        lines.append(f"+ {_record_line(rec)}")
-    for rec in diff.removed:
-        lines.append(f"- {_record_line(rec)}")
-    for change in diff.changed:
-        lines.append(f"~ {_record_line(change.before)}")
-        lines.append(f"  -> {_record_line(change.after)}")
-    lines.append(f"({len(diff.added)} added, {len(diff.removed)} removed, {len(diff.changed)} changed)")
+    if diff.added:
+        lines.append(f"Added {since}{'' if against else ' (restoring deletes them)'}:")
+        lines.extend(f"  + {r.name} {_record_type(r)} {_record_values(r)}" for r in diff.added)
+    if diff.removed:
+        lines.append(f"Deleted {since}{'' if against else ' (restoring adds them back)'}:")
+        lines.extend(f"  - {r.name} {_record_type(r)} {_record_values(r)}" for r in diff.removed)
+    if diff.changed:
+        lines.append(f"Changed {since}{'' if against else ' (restoring changes them back)'}:")
+        for c in diff.changed:
+            lines.append(f"  ~ {c.after.name} {_record_type(c.after)}")
+            lines.append(f"      {(later + ':').ljust(width)} {_record_values(c.after)}")
+            lines.append(f"      {'this version:'.ljust(width)} {_record_values(c.before)}")
+    lines.append(f"({len(diff.added)} added, {len(diff.removed)} deleted, {len(diff.changed)} changed {since})")
     return "\n".join(lines)
+
+
+def _changes_since_json(history_id: str, diff: RecordDiff, against: Optional[str] = None) -> dict:
+    """JSON form of the changes since a version (same shape as the MCP diff_zone_history tool)."""
+    result = {
+        "from": history_id,
+        "to": against or "current records",
+        "added": [r.to_dict() for r in diff.added],
+        "deleted": [r.to_dict() for r in diff.removed],
+        "changed": [
+            {
+                "name": c.after.name,
+                "type": _record_type(c.after),
+                "from": {"ttl": c.before.ttl, "records": list(c.before.records)},
+                "to": {"ttl": c.after.ttl, "records": list(c.after.records)},
+            }
+            for c in diff.changed
+        ],
+    }
+    if not against:
+        result["restoring"] = RESTORE_EFFECT
+    return result
 
 
 def _history_error_message(e: OnlyDNSError) -> Optional[str]:
@@ -435,18 +479,20 @@ def cmd_history(args: argparse.Namespace) -> int:
             return 0
 
         if action == "diff":
-            target = client.get_history_records(domain, args.history_id)
+            version = client.get_history_records(domain, args.history_id)
             if args.against:
-                base = client.get_history_records(domain, args.against)
+                later = client.get_history_records(domain, args.against)
             else:
-                base = client.get_records(domain)
-            diff = diff_records(base, target)
+                later = client.get_records(domain)
+            diff = diff_records(version, later)
             if as_json:
-                print(json.dumps(diff.to_dict(), indent=2))
+                print(json.dumps(_changes_since_json(args.history_id, diff, args.against), indent=2))
             else:
-                against = f"version {args.against}" if args.against else "the current records"
-                print(f"Changes from {against} to version {args.history_id}:")
-                print(_format_diff(diff))
+                if args.against:
+                    print(f"Changes from version {args.history_id} to version {args.against} of '{domain}':")
+                else:
+                    print(f"Changes made to '{domain}' since version {args.history_id}:")
+                print(_format_changes_since(diff, args.against))
             return 0
 
         if action == "restore":
@@ -456,9 +502,9 @@ def cmd_history(args: argparse.Namespace) -> int:
 
             if not args.yes:
                 point = _find_history_point(client, domain, args.history_id)
-                diff = diff_records(client.get_records(domain), client.get_history_records(domain, args.history_id))
-                print(f"Restoring will make these changes to '{domain}':")
-                print(_format_diff(diff))
+                diff = diff_records(client.get_history_records(domain, args.history_id), client.get_records(domain))
+                print(f"Changes made to '{domain}' since this version, which restoring undoes:")
+                print(_format_changes_since(diff))
                 when = (
                     f"serial {point.serial} saved at {_format_local_time(point.created_at)}"
                     if point
@@ -912,10 +958,10 @@ def build_parser() -> argparse.ArgumentParser:
     hist_show_p.add_argument("domain", help="Domain name")
     hist_show_p.add_argument("history_id", help="History ID (from 'history list')")
 
-    hist_diff_p = history_sub.add_parser("diff", help="Compare a saved version with the current records")
+    hist_diff_p = history_sub.add_parser("diff", help="Show the changes made since a saved version and what restoring it would do")
     hist_diff_p.add_argument("domain", help="Domain name")
     hist_diff_p.add_argument("history_id", help="History ID (from 'history list')")
-    hist_diff_p.add_argument("--against", default=None, help="Compare with this history ID instead of the current records")
+    hist_diff_p.add_argument("--against", default=None, help="Show the changes from the version to this history ID instead of to the current records")
 
     hist_restore_p = history_sub.add_parser("restore", help="Restore the zone to a saved version")
     hist_restore_p.add_argument("domain", help="Domain name")

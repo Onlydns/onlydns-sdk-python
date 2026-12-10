@@ -529,14 +529,39 @@ class TestCLI(unittest.TestCase):
         with patch("sys.stdout", new=io.StringIO()) as out:
             self.assertEqual(main(["history", "diff", "example.com", "h1"]), 0)
         text = out.getvalue()
-        self.assertIn("+ old.example.com. A 300 192.0.2.9", text)
-        self.assertIn("~ www.example.com. A 300 192.0.2.2", text)
-        self.assertIn("-> www.example.com. A 300 192.0.2.1", text)
+        self.assertIn("Changes made to 'example.com' since version h1:", text)
+        self.assertIn("Deleted since this version (restoring adds them back):\n  - old.example.com. A 300 192.0.2.9", text)
+        self.assertIn(
+            "Changed since this version (restoring changes them back):\n"
+            "  ~ www.example.com. A\n"
+            "      now:          300 192.0.2.2\n"
+            "      this version: 300 192.0.2.1",
+            text,
+        )
+        self.assertNotIn("Added since", text)
+        self.assertIn("(0 added, 1 deleted, 1 changed since this version)", text)
+
+        with patch("sys.stdout", new=io.StringIO()) as out:
+            self.assertEqual(main(["--json", "history", "diff", "example.com", "h1"]), 0)
+        data = json.loads(out.getvalue())
+        self.assertEqual((data["from"], data["to"]), ("h1", "current records"))
+        self.assertEqual([r["name"] for r in data["deleted"]], ["old.example.com."])
+        self.assertEqual(data["changed"][0]["from"]["records"], ["192.0.2.1"])
+        self.assertEqual(data["changed"][0]["to"]["records"], ["192.0.2.2"])
+        self.assertIn("deletes the record sets added since", data["restoring"])
 
         with patch("sys.stdout", new=io.StringIO()) as out:
             self.assertEqual(main(["history", "diff", "example.com", "h1", "--against", "h2", "--json"]), 0)
         mock_client.get_history_records.assert_any_call("example.com", "h2")
-        self.assertIn("changed", json.loads(out.getvalue()))
+        data = json.loads(out.getvalue())
+        self.assertEqual(data["to"], "h2")
+        self.assertNotIn("restoring", data)
+
+        with patch("sys.stdout", new=io.StringIO()) as out:
+            self.assertEqual(main(["history", "diff", "example.com", "h1", "--against", "h2"]), 0)
+        self.assertIn("Changes from version h1 to version h2", out.getvalue())
+        self.assertIn("No differences between the two versions.", out.getvalue())
+        self.assertNotIn("restoring", out.getvalue())
 
     @patch("onlydns.cli.OnlyDNSClient")
     def test_history_restore_confirmation(self, mock_client_cls):
@@ -551,9 +576,11 @@ class TestCLI(unittest.TestCase):
 
         # Terminal, answer no.
         with patch("sys.stdin.isatty", return_value=True), patch("builtins.input", return_value="n") as ask, \
-                patch("sys.stdout", new=io.StringIO()):
+                patch("sys.stdout", new=io.StringIO()) as out:
             self.assertEqual(main(["history", "restore", "example.com", "h1"]), 1)
         self.assertIn("serial 2026121001", ask.call_args[0][0])
+        self.assertIn("since this version, which restoring undoes", out.getvalue())
+        self.assertIn("      now:          300 192.0.2.2", out.getvalue())
         mock_client.restore_history.assert_not_called()
 
         # Terminal, answer yes.
