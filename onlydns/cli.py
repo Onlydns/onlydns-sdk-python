@@ -282,7 +282,7 @@ def cmd_records(args: argparse.Namespace) -> int:
     """Handle DNS record management commands."""
     action = getattr(args, "records_action", None)
     if not action:
-        print("Error: Please specify a records action (list, add, update, remove, find). Usage: onlydns records <action> <domain> [options]", file=sys.stderr)
+        print("Error: Please specify a records action (list, add, update, remove, patch, find). Usage: onlydns records <action> <domain> [options]", file=sys.stderr)
         return 2
 
     domain = getattr(args, "domain", None)
@@ -446,7 +446,31 @@ def cmd_records(args: argparse.Namespace) -> int:
                 print(f"Removed record {name} {rtype} from '{domain}'.")
         return 0
 
-    print(f"Error: Unknown records action '{action}'. Available actions: list, add, update, remove, find", file=sys.stderr)
+    elif action == "patch":
+        path = args.file
+        try:
+            if path == "-":
+                changes = json.load(sys.stdin)
+            else:
+                with open(path, encoding="utf-8") as f:
+                    changes = json.load(f)
+        except (OSError, ValueError) as e:
+            print(f"Error: Cannot read changes from '{path}': {e}", file=sys.stderr)
+            return 2
+        if not isinstance(changes, list) or not changes or not all(isinstance(c, dict) for c in changes):
+            print("Error: The file must contain a JSON array with at least one change.", file=sys.stderr)
+            return 2
+
+        client.patch_records(domain, changes)
+        if getattr(args, "json", False):
+            print(json.dumps({"status": "ok", "action": "patched", "domain": domain, "changes": changes}))
+        else:
+            print(f"Applied {len(changes)} change(s) to '{domain}':")
+            for c in changes:
+                print(f"  {c.get('action')} {c.get('name')} {c.get('type')}")
+        return 0
+
+    print(f"Error: Unknown records action '{action}'. Available actions: list, add, update, remove, patch, find", file=sys.stderr)
     return 2
 
 
@@ -876,7 +900,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--version",
         action="version",
-        version="onlydns-sdk 1.2.0",
+        version="onlydns-sdk 1.3.0",
     )
 
     subparsers = parser.add_subparsers(dest="command", help="Available commands")
@@ -937,6 +961,11 @@ def build_parser() -> argparse.ArgumentParser:
     rec_rm_p.add_argument("--name", "-n", required=True, help="Record name")
     rec_rm_p.add_argument("--type", "-t", required=True, help="Record type")
     rec_rm_p.add_argument("--value", "-v", action="append", help="Specific value to remove (if omitted, removes all values)")
+
+    # records patch
+    rec_patch_p = records_sub.add_parser("patch", help="Create, modify and delete several records in one all-or-nothing request")
+    rec_patch_p.add_argument("domain", help="Domain name")
+    rec_patch_p.add_argument("--file", "-f", required=True, help="JSON file with an array of changes ({action, name, type, ttl, records}), or - for standard input")
 
     # records find
     rec_find_p = records_sub.add_parser("find", help="Find records matching name, type, and/or value")

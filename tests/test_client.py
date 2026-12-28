@@ -12,6 +12,8 @@ from onlydns import (
     ValidationError,
     APIError,
     DNSRecord,
+    DNSRecordChange,
+    RecordAction,
     RecordType,
     TsigKey,
     TsigAlgorithm,
@@ -86,6 +88,27 @@ class TestOnlyDNSClient(unittest.TestCase):
         updated = self.client.add_record("example.com", "mail", RecordType.A, "192.0.2.11", ttl=300)
         self.assertEqual(len(updated), 1)
         self.assertEqual(updated[0].records, ["192.0.2.10", "192.0.2.11"])
+
+    @patch("urllib.request.urlopen")
+    def test_patch_records(self, mock_urlopen):
+        mock_resp = MagicMock()
+        mock_resp.status = 204
+        mock_resp.read.return_value = b""
+        mock_urlopen.return_value.__enter__.return_value = mock_resp
+
+        self.client.patch_records("example.com", [
+            DNSRecordChange(RecordAction.CREATE, "api.example.com.", RecordType.A, ttl=300, records=["192.0.2.1"]),
+            DNSRecordChange("modify", "www.example.com.", "A", ttl=0),
+            {"action": "delete", "name": "old.example.com.", "type": "CNAME"},
+        ])
+        req = mock_urlopen.call_args[0][0]
+        self.assertEqual(req.get_method(), "PATCH")
+        self.assertEqual(req.full_url, "https://api.onlydns.com/v1/dns/example.com/records")
+        self.assertEqual(json.loads(req.data), [
+            {"action": "create", "name": "api.example.com.", "type": "A", "ttl": 300, "records": ["192.0.2.1"]},
+            {"action": "modify", "name": "www.example.com.", "type": "A", "ttl": 0},
+            {"action": "delete", "name": "old.example.com.", "type": "CNAME"},
+        ])
 
     @patch("urllib.request.urlopen")
     def test_remove_record_helper(self, mock_urlopen):

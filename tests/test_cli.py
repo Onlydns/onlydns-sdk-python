@@ -141,6 +141,33 @@ class TestCLI(unittest.TestCase):
         mock_client.create_domain.assert_called_once_with("newdomain.com")
 
     @patch("onlydns.cli.OnlyDNSClient")
+    def test_records_patch(self, mock_client_cls):
+        mock_client = mock_client_cls.return_value
+        changes = [{"action": "delete", "name": "old.example.com.", "type": "CNAME"}]
+        path = os.path.join(self.test_dir, "changes.json")
+        cmd = ["-k", "token123", "records", "patch", "example.com", "--file"]
+
+        with open(path, "w") as f:
+            json.dump(changes, f)
+        with patch("sys.stdout", new=io.StringIO()) as fake_out:
+            self.assertEqual(main(cmd + [path]), 0)
+            self.assertIn("delete old.example.com. CNAME", fake_out.getvalue())
+        with patch("sys.stdin", new=io.StringIO(json.dumps(changes))), patch("sys.stdout", new=io.StringIO()):
+            self.assertEqual(main(cmd + ["-"]), 0)
+        self.assertEqual(mock_client.patch_records.call_count, 2)
+        mock_client.patch_records.assert_called_with("example.com", changes)
+
+        # Not an array, no JSON, no file: refused without a request
+        mock_client.patch_records.reset_mock()
+        with patch("sys.stderr", new=io.StringIO()):
+            for content in ('{"action": "delete"}', "[]", "nope"):
+                with open(path, "w") as f:
+                    f.write(content)
+                self.assertEqual(main(cmd + [path]), 2)
+            self.assertEqual(main(cmd + [path + ".missing"]), 2)
+        mock_client.patch_records.assert_not_called()
+
+    @patch("onlydns.cli.OnlyDNSClient")
     def test_records_commands(self, mock_client_cls):
         mock_client = MagicMock()
         mock_client.get_records.return_value = [

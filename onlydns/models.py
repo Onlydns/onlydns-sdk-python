@@ -27,6 +27,13 @@ class RecordType(str, Enum):
     PROXY = "PROXY"
 
 
+class RecordAction(str, Enum):
+    """What a DNSRecordChange does."""
+    CREATE = "create"
+    MODIFY = "modify"
+    DELETE = "delete"
+
+
 class TsigAlgorithm(str, Enum):
     """Supported TSIG Algorithms."""
     MAC_MD5 = "mac-md5"
@@ -166,6 +173,33 @@ class DNSRecord:
             ttl=data.get("ttl", 300),
             records=data.get("records", []),
         )
+
+
+@dataclass
+class DNSRecordChange:
+    """One change to the record set with this name and type, for patch_records()."""
+    action: Union[RecordAction, str]
+    name: str
+    """Full host name, e.g. 'www.example.com.'."""
+    type: Union[RecordType, str]
+    ttl: Optional[int] = None
+    """Required for create, optional for modify (None keeps the TTL), not allowed for delete."""
+    records: Optional[List[str]] = None
+    """All values of the record set. Required for create, optional for modify (None keeps
+    the values), not allowed for delete."""
+
+    def to_dict(self) -> Dict[str, Any]:
+        """Convert to API payload dictionary."""
+        data: Dict[str, Any] = {
+            "action": self.action.value if isinstance(self.action, RecordAction) else str(self.action),
+            "name": self.name,
+            "type": self.type.value if isinstance(self.type, RecordType) else str(self.type),
+        }
+        if self.ttl is not None:
+            data["ttl"] = self.ttl
+        if self.records is not None:
+            data["records"] = list(self.records)
+        return data
 
 
 @dataclass

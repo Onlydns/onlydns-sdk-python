@@ -23,6 +23,7 @@ from .models import (
     BillingStatusResponse,
     DNSHistoryPoint,
     DNSRecord,
+    DNSRecordChange,
     DNSSECStatus,
     DomainTsigPermissions,
     RecordType,
@@ -103,7 +104,7 @@ class OnlyDNSClient:
         headers = {
             "Authorization": f"Bearer {self.api_token}",
             "Accept": "application/json",
-            "User-Agent": "OnlyDNS-Python-SDK/1.2.0",
+            "User-Agent": "OnlyDNS-Python-SDK/1.3.0",
         }
 
         data_bytes = None
@@ -213,6 +214,31 @@ class OnlyDNSClient:
         ]
         encoded_domain = urllib.parse.quote(domain_name, safe="")
         self._request("PUT", f"/dns/{encoded_domain}/records", body=payload)
+
+    def patch_records(
+        self,
+        domain_name: str,
+        changes: List[Union[DNSRecordChange, Dict[str, Any]]],
+    ) -> None:
+        """Create, modify and delete individual record sets.
+
+        All changes are applied, or none. Record sets that are not named are
+        left alone. Requires the records:write scope.
+
+        Args:
+            domain_name: Domain name.
+            changes: List of changes, each matched to a record set by name and type.
+
+        Raises:
+            NotFoundError: a record set to modify or delete does not exist.
+            APIError: status 409 when a record set to create already exists.
+        """
+        payload = [
+            c.to_dict() if isinstance(c, DNSRecordChange) else c
+            for c in changes
+        ]
+        encoded_domain = urllib.parse.quote(domain_name, safe="")
+        self._request("PATCH", f"/dns/{encoded_domain}/records", body=payload)
 
     # --------------------------------------------------------------------------
     # Zone History
