@@ -248,8 +248,8 @@ matches = client.find_records(
 ## Changing Individual Records
 
 `patch_records()` creates, modifies and deletes record sets in one request. All changes are
-applied, or none. Record sets you don't name are left alone, so unlike the
-helpers above it never sends the whole zone back.
+applied, or none. Record sets you don't name are left alone. The add, update
+and remove helpers above use the same request for the record sets they change.
 
 ```python
 from onlydns import DNSRecordChange, RecordAction, RecordType
@@ -268,7 +268,7 @@ client.patch_records("example.com", [
   one value, use modify with the values to keep.
 - Deletes are applied first, so a `CNAME` can be replaced by an `A` record in
   one call. Each name and type can be used once per call.
-- Names must be full host names (`www.example.com.`).
+- Names can be relative (`www`, `@` for the domain itself) or full (`www.example.com.`).
 
 | Status | Error | Meaning |
 |---|---|---|

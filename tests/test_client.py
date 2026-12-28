@@ -79,11 +79,11 @@ class TestOnlyDNSClient(unittest.TestCase):
             {"name": "mail", "type": "A", "ttl": 300, "records": ["192.0.2.10"]}
         ]).encode("utf-8")
 
-        mock_put_resp = MagicMock()
-        mock_put_resp.status = 204
-        mock_put_resp.read.return_value = b""
+        mock_patch_resp = MagicMock()
+        mock_patch_resp.status = 204
+        mock_patch_resp.read.return_value = b""
 
-        mock_urlopen.return_value.__enter__.side_effect = [mock_get_resp, mock_put_resp]
+        mock_urlopen.return_value.__enter__.side_effect = [mock_get_resp, mock_patch_resp]
 
         updated = self.client.add_record("example.com", "mail", RecordType.A, "192.0.2.11", ttl=300)
         self.assertEqual(len(updated), 1)
@@ -119,16 +119,46 @@ class TestOnlyDNSClient(unittest.TestCase):
             {"name": "web", "type": "A", "ttl": 300, "records": ["3.3.3.3"]}
         ]).encode("utf-8")
 
-        mock_put_resp = MagicMock()
-        mock_put_resp.status = 204
-        mock_put_resp.read.return_value = b""
+        mock_patch_resp = MagicMock()
+        mock_patch_resp.status = 204
+        mock_patch_resp.read.return_value = b""
 
-        mock_urlopen.return_value.__enter__.side_effect = [mock_get_resp, mock_put_resp]
+        mock_urlopen.return_value.__enter__.side_effect = [mock_get_resp, mock_patch_resp]
 
         # Remove single value from 'api'
         updated = self.client.remove_record("example.com", "api", RecordType.A, value="1.1.1.1")
         self.assertEqual(len(updated), 2)
         self.assertEqual(updated[0].records, ["2.2.2.2"])
+
+    def test_record_helpers_change_only_their_record_sets(self):
+        zone = [
+            {"name": "www.example.com.", "type": "A", "ttl": 300, "records": ["192.0.2.1"]},
+            {"name": "www.example.com.", "type": "TXT", "ttl": 300, "records": ['"x"']},
+            {"name": "other.example.com.", "type": "A", "ttl": 300, "records": ["192.0.2.9"]},
+        ]
+        www = {"name": "www.example.com.", "type": "A"}
+        new = {"name": "new.example.com.", "type": "A"}
+        five = {"records": ["192.0.2.5"]}
+        c = self.client
+        cases = [
+            (lambda: c.add_record("example.com", "new", "A", "192.0.2.5"), [{"action": "create", **new, "ttl": 300, **five}], 4),
+            (lambda: c.add_record("example.com", "new", "A", "192.0.2.5", ttl=None), [{"action": "create", **new, "ttl": 300, **five}], 4),
+            (lambda: c.add_record("example.com", "www", "A", "192.0.2.5", ttl=None),
+             [{"action": "modify", **www, "records": ["192.0.2.1", "192.0.2.5"]}], 3),
+            (lambda: c.update_record("example.com", "www", "A", "192.0.2.5"), [{"action": "modify", **www, **five}], 3),
+            (lambda: c.update_record("example.com", "new", "A", "192.0.2.5", ttl=60), [{"action": "create", **new, "ttl": 60, **five}], 4),
+            (lambda: c.remove_record("example.com", "www"),
+             [{"action": "delete", **www}, {"action": "delete", **www, "type": "TXT"}], 1),
+            (lambda: c.remove_record("example.com", "www", "A", "192.0.2.1"), [{"action": "delete", **www}], 2),
+            (lambda: c.remove_record("example.com", "www", "A", "192.0.2.77"), None, 3),
+        ]
+        for i, (run, sent, count) in enumerate(cases):
+            with self.subTest(case=i), patch.object(c, "_request", side_effect=[json.loads(json.dumps(zone)), None]) as request:
+                self.assertEqual(len(run()), count)
+                if sent is None:
+                    self.assertEqual(request.call_count, 1)
+                else:
+                    request.assert_called_with("PATCH", "/dns/example.com/records", body=sent)
 
     @patch("urllib.request.urlopen")
     def test_find_records_filters(self, mock_urlopen):

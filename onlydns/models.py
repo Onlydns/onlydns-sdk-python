@@ -180,7 +180,7 @@ class DNSRecordChange:
     """One change to the record set with this name and type, for patch_records()."""
     action: Union[RecordAction, str]
     name: str
-    """Full host name, e.g. 'www.example.com.'."""
+    """Relative ('www', '@' for the domain itself) or full ('www.example.com.')."""
     type: Union[RecordType, str]
     ttl: Optional[int] = None
     """Required for create, optional for modify (None keeps the TTL), not allowed for delete."""
