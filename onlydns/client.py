@@ -23,8 +23,10 @@ from .models import (
     BillingStatusResponse,
     DNSHistoryPoint,
     DNSRecord,
+    DNSRecordChange,
     DNSSECStatus,
     DomainTsigPermissions,
+    RecordAction,
     RecordType,
     StatsCountryPoint,
     StatsCountryRow,
@@ -44,6 +46,38 @@ from .models import (
 def _normalize_domain(domain: str) -> str:
     """Normalize a domain name by stripping whitespace, trailing dots, and lowercasing."""
     return domain.strip().rstrip(".").lower()
+
+
+def _full_record_name(name: str, domain_name: str) -> str:
+    """Complete a relative name ('www', '@') to a full host name in the domain.
+
+    Names that are empty, or end with a dot but are outside the domain, are left
+    for the API to refuse.
+    """
+    domain = _normalize_domain(domain_name)
+    trimmed = name.strip().lower()
+    clean = trimmed.rstrip(".")
+    if trimmed == "@":
+        return f"{domain}."
+    if clean == domain or clean.endswith(f".{domain}"):
+        return f"{clean}."
+    if not trimmed or trimmed.endswith("."):
+        return trimmed
+    return f"{clean}.{domain}."
+
+
+def _type_str(record: DNSRecord) -> str:
+    return (record.type.value if isinstance(record.type, RecordType) else str(record.type)).upper()
+
+
+def _find_record_set(
+    records: List[DNSRecord], domain_name: str, name: str, rtype: str
+) -> Optional[DNSRecord]:
+    full_name = _full_record_name(name, domain_name)
+    for r in records:
+        if _full_record_name(r.name, domain_name) == full_name and _type_str(r) == rtype:
+            return r
+    return None
 
 
 class OnlyDNSClient:
@@ -103,7 +137,7 @@ class OnlyDNSClient:
         headers = {
             "Authorization": f"Bearer {self.api_token}",
             "Accept": "application/json",
-            "User-Agent": "OnlyDNS-Python-SDK/1.2.0",
+            "User-Agent": "OnlyDNS-Python-SDK/1.3.0",
         }
 
         data_bytes = None
@@ -214,6 +248,34 @@ class OnlyDNSClient:
         encoded_domain = urllib.parse.quote(domain_name, safe="")
         self._request("PUT", f"/dns/{encoded_domain}/records", body=payload)
 
+    def patch_records(
+        self,
+        domain_name: str,
+        changes: List[Union[DNSRecordChange, Dict[str, Any]]],
+    ) -> None:
+        """Create, modify and delete individual record sets.
+
+        All changes are applied, or none. Record sets that are not named are
+        left alone. Requires the records:write scope.
+
+        Args:
+            domain_name: Domain name.
+            changes: List of changes, each matched to a record set by name and type.
+
+        Raises:
+            NotFoundError: a record set to modify or delete does not exist.
+            APIError: status 409 when a record set to create already exists.
+        """
+        payload = [
+            c.to_dict() if isinstance(c, DNSRecordChange) else dict(c)
+            for c in changes
+        ]
+        for change in payload:
+            if isinstance(change.get("name"), str):
+                change["name"] = _full_record_name(change["name"], domain_name)
+        encoded_domain = urllib.parse.quote(domain_name, safe="")
+        self._request("PATCH", f"/dns/{encoded_domain}/records", body=payload)
+
     # --------------------------------------------------------------------------
     # Zone History
     # --------------------------------------------------------------------------
@@ -278,7 +340,7 @@ class OnlyDNSClient:
         name: str,
         type: Union[RecordType, str],
         records: Union[str, List[str]],
-        ttl: int = 300,
+        ttl: Optional[int] = 300,
     ) -> List[DNSRecord]:
         """Add or merge DNS record(s) on a domain.
 
@@ -290,7 +352,7 @@ class OnlyDNSClient:
             name: Hostname (e.g. '@', 'www', 'subdomain').
             type: Record type (e.g. 'A', 'CNAME', 'TXT').
             records: Single value string or list of values.
-            ttl: Time-To-Live in seconds.
+            ttl: Time-To-Live in seconds. None keeps the current TTL (300 for a new record).
 
         Returns:
             Updated list of all DNSRecord objects on the domain.
@@ -299,30 +361,29 @@ class OnlyDNSClient:
         values = [records] if isinstance(records, str) else list(records)
 
         current_records = self.get_records(domain_name)
-        found = False
+        record = _find_record_set(current_records, domain_name, name, rtype_str)
 
-        for r in current_records:
-            current_type_str = r.type.value if isinstance(r.type, RecordType) else str(r.type)
-            if r.name.lower() == name.lower() and current_type_str.upper() == rtype_str:
-                # Merge values deduplicating while preserving order
-                for v in values:
-                    if v not in r.records:
-                        r.records.append(v)
-                r.ttl = ttl
-                found = True
-                break
-
-        if not found:
-            current_records.append(
-                DNSRecord(
-                    name=name,
-                    type=RecordType(rtype_str) if rtype_str in RecordType._value2member_map_ else rtype_str,  # type: ignore[arg-type]
-                    ttl=ttl,
-                    records=values,
-                )
+        if record is None:
+            record = DNSRecord(
+                name=_full_record_name(name, domain_name),
+                type=RecordType(rtype_str) if rtype_str in RecordType._value2member_map_ else rtype_str,  # type: ignore[arg-type]
+                ttl=ttl if ttl is not None else 300,
+                records=values,
             )
+            self.patch_records(
+                domain_name,
+                [DNSRecordChange(RecordAction.CREATE, record.name, record.type, record.ttl, values)],
+            )
+            current_records.append(record)
+            return current_records
 
-        self.replace_records(domain_name, current_records)
+        record.records.extend(v for v in dict.fromkeys(values) if v not in record.records)
+        if ttl is not None:
+            record.ttl = ttl
+        self.patch_records(
+            domain_name,
+            [DNSRecordChange(RecordAction.MODIFY, record.name, record.type, ttl, record.records)],
+        )
         return current_records
 
     def remove_record(
@@ -343,25 +404,28 @@ class OnlyDNSClient:
         Returns:
             Updated list of all DNSRecord objects on the domain.
         """
-        current_records = self.get_records(domain_name)
         rtype_str = (type.value if isinstance(type, RecordType) else str(type).upper()) if type else None
+        full_name = _full_record_name(name, domain_name)
 
         updated_records: List[DNSRecord] = []
-        for r in current_records:
-            current_type_str = r.type.value if isinstance(r.type, RecordType) else str(r.type)
-            name_matches = r.name.lower() == name.lower()
-            type_matches = rtype_str is None or current_type_str.upper() == rtype_str
-
-            if name_matches and type_matches:
-                if value is not None:
-                    r.records = [v for v in r.records if v != value]
-                    if r.records:
-                        updated_records.append(r)
-                # If value is None, record is discarded completely
-            else:
+        changes: List[Union[DNSRecordChange, Dict[str, Any]]] = []
+        for r in self.get_records(domain_name):
+            name_matches = _full_record_name(r.name, domain_name) == full_name
+            type_matches = rtype_str is None or _type_str(r) == rtype_str
+            if not name_matches or not type_matches or (value is not None and value not in r.records):
                 updated_records.append(r)
+                continue
 
-        self.replace_records(domain_name, updated_records)
+            remaining = [v for v in r.records if v != value] if value is not None else []
+            if not remaining:
+                changes.append(DNSRecordChange(RecordAction.DELETE, r.name, r.type))
+                continue
+            r.records = remaining
+            changes.append(DNSRecordChange(RecordAction.MODIFY, r.name, r.type, records=remaining))
+            updated_records.append(r)
+
+        if changes:
+            self.patch_records(domain_name, changes)
         return updated_records
 
     def update_record(
@@ -388,28 +452,29 @@ class OnlyDNSClient:
         values = [records] if isinstance(records, str) else list(records)
 
         current_records = self.get_records(domain_name)
-        found = False
+        record = _find_record_set(current_records, domain_name, name, rtype_str)
 
-        for r in current_records:
-            current_type_str = r.type.value if isinstance(r.type, RecordType) else str(r.type)
-            if r.name.lower() == name.lower() and current_type_str.upper() == rtype_str:
-                r.records = values
-                if ttl is not None:
-                    r.ttl = ttl
-                found = True
-                break
-
-        if not found:
-            current_records.append(
-                DNSRecord(
-                    name=name,
-                    type=RecordType(rtype_str) if rtype_str in RecordType._value2member_map_ else rtype_str,  # type: ignore[arg-type]
-                    ttl=ttl if ttl is not None else 300,
-                    records=values,
-                )
+        if record is None:
+            record = DNSRecord(
+                name=_full_record_name(name, domain_name),
+                type=RecordType(rtype_str) if rtype_str in RecordType._value2member_map_ else rtype_str,  # type: ignore[arg-type]
+                ttl=ttl if ttl is not None else 300,
+                records=values,
             )
+            self.patch_records(
+                domain_name,
+                [DNSRecordChange(RecordAction.CREATE, record.name, record.type, record.ttl, values)],
+            )
+            current_records.append(record)
+            return current_records
 
-        self.replace_records(domain_name, current_records)
+        record.records = values
+        if ttl is not None:
+            record.ttl = ttl
+        self.patch_records(
+            domain_name,
+            [DNSRecordChange(RecordAction.MODIFY, record.name, record.type, ttl, record.records)],
+        )
         return current_records
 
     def find_records(

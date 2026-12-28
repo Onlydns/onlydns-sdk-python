@@ -115,6 +115,20 @@ onlydns records find example.com --name api
 onlydns records find example.com --type A
 onlydns records find example.com --value 192.0.2.1
 onlydns records find example.com --name api --type A --value 192.0.2.1
+
+# Create, modify and delete several records in one all-or-nothing request.
+# The file is a JSON array of changes; use --file - to read standard input.
+onlydns records patch example.com --file changes.json
+```
+
+`changes.json`:
+
+```json
+[
+  {"action": "create", "name": "api.example.com.", "type": "A", "ttl": 300, "records": ["192.0.2.1"]},
+  {"action": "modify", "name": "www.example.com.", "type": "A", "ttl": 60},
+  {"action": "delete", "name": "old.example.com.", "type": "CNAME"}
+]
 ```
 
 ### 4. Zone History
@@ -230,6 +244,38 @@ matches = client.find_records(
     value="192.0.2.1"
 )
 ```
+
+## Changing Individual Records
+
+`patch_records()` creates, modifies and deletes record sets in one request. All changes are
+applied, or none. Record sets you don't name are left alone. The add, update
+and remove helpers above use the same request for the record sets they change.
+
+```python
+from onlydns import DNSRecordChange, RecordAction, RecordType
+
+client.patch_records("example.com", [
+    DNSRecordChange(RecordAction.CREATE, "api.example.com.", RecordType.A, ttl=300, records=["192.0.2.1"]),
+    DNSRecordChange(RecordAction.MODIFY, "www.example.com.", RecordType.A, ttl=60),
+    DNSRecordChange(RecordAction.DELETE, "old.example.com.", RecordType.CNAME),
+])
+```
+
+- **create** needs a TTL and records; the record set must not exist yet.
+- **modify** takes a TTL, records or both; what you leave out keeps its value.
+  Records replace *all* values of the record set.
+- **delete** removes the whole record set and takes no TTL or records. To remove
+  one value, use modify with the values to keep.
+- Deletes are applied first, so a `CNAME` can be replaced by an `A` record in
+  one call. Each name and type can be used once per call.
+- Names can be relative (`www`, `@` for the domain itself) or full (`www.example.com.`).
+
+| Status | Error | Meaning |
+|---|---|---|
+| 400 | `ValidationError` | Invalid change, for example a name outside the zone, or the record contents were refused |
+| 403 | `APIError` | The token lacks the `records:write` scope, the account is suspended, or the package's record limit would be exceeded |
+| 404 | `NotFoundError` | Domain not found, or a record set to modify or delete does not exist |
+| 409 | `APIError` | A record set to create already exists, or conflicts with an `A`, `URL` or `PROXY` record of the same name |
 
 ## TSIG Key Management
 
